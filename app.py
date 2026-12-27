@@ -11,9 +11,9 @@ from title_card import show_title_card
 # Import core modules - do NOT import from old_ui
 from clarifyguard.experiment import load
 from clarifyguard.clarify import rank, set_field
-from clarifyguard.impact import check_policy, generate_probes
+from clarifyguard.impact import check_policy, generate_probes, score
 from clarifyguard.evaluator import evaluate
-from clarifyguard.schemas import Policy, Request
+from clarifyguard.schemas import Policy, Request, Ambiguity
 
 ASSETS_DIR = Path(__file__).parent / "assets"
 LOGO_PATH = ASSETS_DIR / "logo.webp"
@@ -22,6 +22,37 @@ LOGO_PATH = ASSETS_DIR / "logo.webp"
 def _image_data_uri(path: Path, mime: str) -> str:
     encoded = base64.b64encode(path.read_bytes()).decode("ascii")
     return f"data:{mime};base64,{encoded}"
+
+
+def _format_ambiguity_answer(amb: Ambiguity, value: bool) -> str:
+    """Format an ambiguity's boolean value as a plain English answer."""
+    question_lower = amb.question.lower()
+    field = amb.field.lower()
+
+    # Detect question type and format answer appropriately
+    if "deny" in question_lower or "block" in question_lower:
+        return "Yes, block access" if value else "No, allow access"
+    elif "outside" in question_lower or "external" in question_lower:
+        return "Yes, deny sharing outside" if value else "No, allow sharing outside"
+    elif "approval" in question_lower or "approved" in question_lower:
+        return "Yes, require approval" if value else "No, no approval needed"
+    elif "allowed" in question_lower or "permission" in question_lower:
+        return "Yes, this permission is allowed" if value else "No, this permission is not allowed"
+    elif "emergency" in question_lower:
+        return "Yes, allowed in emergencies" if value else "No, not in emergencies"
+    elif "contractor" in question_lower or "guest" in question_lower:
+        return "Yes, treat as outside" if value else "No, treat as inside"
+    elif "internal" in question_lower or "inside" in question_lower:
+        return "Yes, considered internal" if value else "No, not internal"
+    else:
+        # Generic interpretation based on policy_path
+        if "enabled" in amb.policy_path:
+            return "Yes, this rule is active" if value else "No, this rule is inactive"
+        elif "require" in amb.policy_path:
+            attr_name = amb.policy_path.split(".")[-1] if "." in amb.policy_path else amb.field
+            return f"Yes, require {attr_name}" if value else f"No, do not require {attr_name}"
+        else:
+            return "Yes" if value else "No"
 
 
 LOGO_URI = _image_data_uri(LOGO_PATH, "image/webp") if LOGO_PATH.exists() else ""
@@ -413,7 +444,7 @@ if st.session_state.mode == "drafting" and st.session_state.scenario:
         '<span class="card-tag">Pick 3+</span></div>',
         unsafe_allow_html=True,
     )
-    st.markdown("Select at least 3 test requests and mark them as **Allow** or **Deny** to define your policy's test cases.")
+    st.markdown("Select at least 3 test requests. Must include at least one Allow and one Deny.")
 
     # Display probes as radio buttons
     for req in probes:
@@ -447,15 +478,8 @@ if st.session_state.mode == "drafting" and st.session_state.scenario:
         v1, v2 = amb.possible_values
 
         # Create plain English descriptions
-        if "enabled" in amb.policy_path:
-            # Rule enabled/disabled
-            desc1 = "Enable this rule (make it active)" if v1 else "Disable this rule (make it inactive)"
-            desc2 = "Enable this rule (make it active)" if v2 else "Disable this rule (make it inactive)"
-        else:
-            # Attribute setting
-            attr_name = amb.policy_path.split(".")[-1] if "." in amb.policy_path else amb.field
-            desc1 = f"Set '{attr_name}' = True" if v1 else f"Set '{attr_name}' = False"
-            desc2 = f"Set '{attr_name}' = True" if v2 else f"Set '{attr_name}' = False"
+        desc1 = _format_ambiguity_answer(amb, v1)
+        desc2 = _format_ambiguity_answer(amb, v2)
 
         st.markdown(f"""
         **{amb.question}**
@@ -463,10 +487,20 @@ if st.session_state.mode == "drafting" and st.session_state.scenario:
         - 2) {desc2}
         """)
 
-    # Count how many anchors are marked
-    marked_count = sum(1 for v in st.session_state.anchor_marks.values() if v in ("Allow", "Deny"))
+    # Count how many anchors are marked, with At least one Allow and one Deny
+    allow_count = sum(1 for v in st.session_state.anchor_marks.values() if v == "Allow")
+    deny_count = sum(1 for v in st.session_state.anchor_marks.values() if v == "Deny")
+    marked_count = allow_count + deny_count
 
-    if marked_count >= 3:
+    validation_msg = ""
+    if marked_count < 3:
+        validation_msg = f"Mark at least 3 test requests. Currently marked: {marked_count}"
+    elif allow_count == 0:
+        validation_msg = f"Must mark at least one Allow. Currently: {deny_count} Deny marked."
+    elif deny_count == 0:
+        validation_msg = f"Must mark at least one Deny. Currently: {allow_count} Allow marked."
+
+    if not validation_msg:
         if st.button("Approve Draft and Continue"):
             # Build anchors from marked requests
             anchors = []
@@ -483,7 +517,7 @@ if st.session_state.mode == "drafting" and st.session_state.scenario:
             st.session_state.mode = "clarify"
             st.rerun()
     else:
-        st.warning(f"Mark at least 3 test requests. Currently marked: {marked_count}")
+        st.warning(validation_msg)
 
 # ============================================================================
 # Phase 2: Clarification Flow
@@ -589,34 +623,28 @@ if st.session_state.mode == "clarify" and st.session_state.scenario:
 
     # Check for unresolved high-impact ambiguities
     ranked_now, _ = rank(s, policy, s.ambiguities, st.session_state.probes, anchors)
-    if ranked_now:
-        for r in ranked_now[:3]:
-            if r.score and r.score > 0 and r.amb.ambiguity_id not in st.session_state.questions:
-                need_review = True
-                break
+    for r in ranked_now[:3]:
+        if r.score and r.score > 0 and r.amb.ambiguity_id not in st.session_state.questions:
+            need_review = True
+            break
 
-    if error_conditions := (errors or unverified):
-        need_review = True
-
-    # Show verdict
-    if need_review:
+    # Needs human review: errors OR unverified OR unresolved high-impact
+    if errors or unverified or need_review:
         details = []
         if errors:
             details.extend([f"Error: {e}" for e in errors])
         if unverified:
             details.append(f"Unverified ambiguities: {len(unverified)}")
-        for qid in st.session_state.questions:
-            if qid in [a.get('ambiguity_id') for a in s.ambiguities]:
-                # Check if still unresolved and high impact
-                pass
+        if need_review:
+            details.append("Unresolved ambiguities with positive impact remain")
 
-        details_text = "; ".join(details[:2]) if details else "Unresolved ambiguities remain"
+        details_text = "; ".join(details[:2]) if details else "Review needed"
         st.markdown(
             f'<div class="stamp-card stamp-card-deny"><div class="rubber-stamp stamp-deny">Needs_Human_Review</div>'
             f'<div class="stamp-details">{details_text}</div></div>',
             unsafe_allow_html=True,
         )
-    elif not error_conditions and questions_answered > 0:
+    elif questions_answered > 0:
         st.markdown(
             '<div class="stamp-card stamp-card-allow"><div class="rubber-stamp stamp-allow">VALIDATED</div>'
             '<div class="stamp-details">Policy passes all anchor checks</div></div>',
@@ -627,7 +655,7 @@ if st.session_state.mode == "clarify" and st.session_state.scenario:
 # Phase 3: Access Checker
 # ============================================================================
 if st.session_state.mode == "clarify" and st.session_state.policy:
-    if not need_review or questions_answered == 0:
+    if not (errors or unverified or need_review) or questions_answered == 0:
         st.markdown(
             '<div class="card-heading"><span>Access Checker</span>'
             '<span class="card-tag">Evaluate</span></div>',
