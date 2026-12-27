@@ -1,0 +1,127 @@
+{
+ "requirement_id": "R001",
+ "domain": "healthcare",
+ "original_text": "Only authorised doctors should access patient records.",
+ "vocabulary": {
+  "roles": [
+   "doctor",
+   "nurse"
+  ],
+  "actions": [
+   "read"
+  ],
+  "resources": [
+   "patient_record"
+  ],
+  "attributes": [
+   "licensed",
+   "assigned",
+   "on_duty",
+   "emergency"
+  ]
+ },
+ "base_policy": {
+  "rules": [
+   {
+    "id": "normal",
+    "effect": "allow",
+    "roles": [
+     "doctor"
+    ],
+    "actions": [
+     "read"
+    ],
+    "resource": "patient_record",
+    "require": {
+     "licensed": true,
+     "assigned": false,
+     "on_duty": false
+    },
+    "enabled": true
+   },
+   {
+    "id": "emergency",
+    "effect": "allow",
+    "roles": [
+     "doctor"
+    ],
+    "actions": [
+     "read"
+    ],
+    "resource": "patient_record",
+    "require": {
+     "licensed": true,
+     "emergency": true
+    },
+    "enabled": false
+   },
+   {
+    "id": "nurse_block",
+    "effect": "deny",
+    "roles": [
+     "nurse"
+    ],
+    "actions": [
+     "read"
+    ],
+    "resource": "patient_record",
+    "require": {},
+    "enabled": false
+   }
+  ]
+ },
+ "ambiguities": [
+  {
+   "ambiguity_id": "A01",
+   "field": "nurse_explicit_deny",
+   "policy_path": "$.rules[2].enabled",
+   "possible_values": [
+    true,
+    false
+   ],
+   "question": "Should nurses have an explicit deny rule?"
+  },
+  {
+   "ambiguity_id": "A02",
+   "field": "emergency_access",
+   "policy_path": "$.rules[1].enabled",
+   "possible_values": [
+    true,
+    false
+   ],
+   "question": "Can any licensed doctor read records in an emergency?"
+  },
+  {
+   "ambiguity_id": "A03",
+   "field": "assignment_required",
+   "policy_path": "$.rules[0].require.assigned",
+   "possible_values": [
+    true,
+    false
+   ],
+   "question": "Limit access to assigned patients?"
+  },
+  {
+   "ambiguity_id": "A04",
+   "field": "duty_required",
+   "policy_path": "$.rules[0].require.on_duty",
+   "possible_values": [
+    true,
+    false
+   ],
+   "question": "Must the doctor be on duty?"
+  }
+ ],
+ "answers": {
+  "A01": false,
+  "A02": true,
+  "A03": true,
+  "A04": false
+ },
+ "generic_answers": [
+  "Only the treating doctor, except in emergencies.",
+  "Duty status does not matter.",
+  "Nurses get no access."
+ ],
+ "reviewed": true
+}

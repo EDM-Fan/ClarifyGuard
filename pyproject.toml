@@ -1,0 +1,9 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "clarifyguard"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["pydantic>=2", "pytest", "pandas", "python-dotenv", "openai"]

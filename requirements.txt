@@ -1,0 +1,6 @@
+pydantic>=2
+pytest
+pandas
+python-dotenv
+openai
+streamlit

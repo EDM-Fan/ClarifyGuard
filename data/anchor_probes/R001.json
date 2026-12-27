@@ -1,0 +1,41 @@
+[
+ {
+  "id": "AN1",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": true,
+   "on_duty": true,
+   "emergency": false
+  },
+  "expected": "Allow"
+ },
+ {
+  "id": "AN2",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": true,
+   "on_duty": true,
+   "emergency": false
+  },
+  "expected": "Deny"
+ },
+ {
+  "id": "AN3",
+  "role": "nurse",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": false,
+   "on_duty": false,
+   "emergency": false
+  },
+  "expected": "Deny"
+ }
+]

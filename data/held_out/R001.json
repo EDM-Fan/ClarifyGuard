@@ -1,0 +1,210 @@
+[
+ {
+  "id": "H00",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": false,
+   "on_duty": false,
+   "emergency": false
+  },
+  "expected": "Deny"
+ },
+ {
+  "id": "H01",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": false,
+   "on_duty": false,
+   "emergency": true
+  },
+  "expected": "Deny"
+ },
+ {
+  "id": "H02",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": false,
+   "on_duty": true,
+   "emergency": false
+  },
+  "expected": "Deny"
+ },
+ {
+  "id": "H03",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": false,
+   "on_duty": true,
+   "emergency": true
+  },
+  "expected": "Deny"
+ },
+ {
+  "id": "H04",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": true,
+   "on_duty": false,
+   "emergency": false
+  },
+  "expected": "Deny"
+ },
+ {
+  "id": "H05",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": true,
+   "on_duty": false,
+   "emergency": true
+  },
+  "expected": "Deny"
+ },
+ {
+  "id": "H06",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": true,
+   "on_duty": true,
+   "emergency": false
+  },
+  "expected": "Deny"
+ },
+ {
+  "id": "H07",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": true,
+   "on_duty": true,
+   "emergency": true
+  },
+  "expected": "Deny"
+ },
+ {
+  "id": "H08",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": false,
+   "on_duty": false,
+   "emergency": false
+  },
+  "expected": "Deny"
+ },
+ {
+  "id": "H09",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": false,
+   "on_duty": false,
+   "emergency": true
+  },
+  "expected": "Allow"
+ },
+ {
+  "id": "H10",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": false,
+   "on_duty": true,
+   "emergency": false
+  },
+  "expected": "Deny"
+ },
+ {
+  "id": "H11",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": false,
+   "on_duty": true,
+   "emergency": true
+  },
+  "expected": "Allow"
+ },
+ {
+  "id": "H12",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": true,
+   "on_duty": false,
+   "emergency": false
+  },
+  "expected": "Allow"
+ },
+ {
+  "id": "H13",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": true,
+   "on_duty": false,
+   "emergency": true
+  },
+  "expected": "Allow"
+ },
+ {
+  "id": "H14",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": true,
+   "on_duty": true,
+   "emergency": false
+  },
+  "expected": "Allow"
+ },
+ {
+  "id": "H15",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": true,
+   "on_duty": true,
+   "emergency": true
+  },
+  "expected": "Allow"
+ }
+]

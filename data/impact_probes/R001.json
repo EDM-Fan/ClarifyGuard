@@ -1,0 +1,418 @@
+[
+ {
+  "id": "I0000",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": false,
+   "on_duty": false,
+   "emergency": false
+  },
+  "expected": null
+ },
+ {
+  "id": "I0001",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": false,
+   "on_duty": false,
+   "emergency": true
+  },
+  "expected": null
+ },
+ {
+  "id": "I0002",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": false,
+   "on_duty": true,
+   "emergency": false
+  },
+  "expected": null
+ },
+ {
+  "id": "I0003",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": false,
+   "on_duty": true,
+   "emergency": true
+  },
+  "expected": null
+ },
+ {
+  "id": "I0004",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": true,
+   "on_duty": false,
+   "emergency": false
+  },
+  "expected": null
+ },
+ {
+  "id": "I0005",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": true,
+   "on_duty": false,
+   "emergency": true
+  },
+  "expected": null
+ },
+ {
+  "id": "I0006",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": true,
+   "on_duty": true,
+   "emergency": false
+  },
+  "expected": null
+ },
+ {
+  "id": "I0007",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": true,
+   "on_duty": true,
+   "emergency": true
+  },
+  "expected": null
+ },
+ {
+  "id": "I0008",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": false,
+   "on_duty": false,
+   "emergency": false
+  },
+  "expected": null
+ },
+ {
+  "id": "I0009",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": false,
+   "on_duty": false,
+   "emergency": true
+  },
+  "expected": null
+ },
+ {
+  "id": "I0010",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": false,
+   "on_duty": true,
+   "emergency": false
+  },
+  "expected": null
+ },
+ {
+  "id": "I0011",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": false,
+   "on_duty": true,
+   "emergency": true
+  },
+  "expected": null
+ },
+ {
+  "id": "I0012",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": true,
+   "on_duty": false,
+   "emergency": false
+  },
+  "expected": null
+ },
+ {
+  "id": "I0013",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": true,
+   "on_duty": false,
+   "emergency": true
+  },
+  "expected": null
+ },
+ {
+  "id": "I0014",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": true,
+   "on_duty": true,
+   "emergency": false
+  },
+  "expected": null
+ },
+ {
+  "id": "I0015",
+  "role": "doctor",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": true,
+   "on_duty": true,
+   "emergency": true
+  },
+  "expected": null
+ },
+ {
+  "id": "I0016",
+  "role": "nurse",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": false,
+   "on_duty": false,
+   "emergency": false
+  },
+  "expected": null
+ },
+ {
+  "id": "I0017",
+  "role": "nurse",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": false,
+   "on_duty": false,
+   "emergency": true
+  },
+  "expected": null
+ },
+ {
+  "id": "I0018",
+  "role": "nurse",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": false,
+   "on_duty": true,
+   "emergency": false
+  },
+  "expected": null
+ },
+ {
+  "id": "I0019",
+  "role": "nurse",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": false,
+   "on_duty": true,
+   "emergency": true
+  },
+  "expected": null
+ },
+ {
+  "id": "I0020",
+  "role": "nurse",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": true,
+   "on_duty": false,
+   "emergency": false
+  },
+  "expected": null
+ },
+ {
+  "id": "I0021",
+  "role": "nurse",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": true,
+   "on_duty": false,
+   "emergency": true
+  },
+  "expected": null
+ },
+ {
+  "id": "I0022",
+  "role": "nurse",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": true,
+   "on_duty": true,
+   "emergency": false
+  },
+  "expected": null
+ },
+ {
+  "id": "I0023",
+  "role": "nurse",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": false,
+   "assigned": true,
+   "on_duty": true,
+   "emergency": true
+  },
+  "expected": null
+ },
+ {
+  "id": "I0024",
+  "role": "nurse",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": false,
+   "on_duty": false,
+   "emergency": false
+  },
+  "expected": null
+ },
+ {
+  "id": "I0025",
+  "role": "nurse",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": false,
+   "on_duty": false,
+   "emergency": true
+  },
+  "expected": null
+ },
+ {
+  "id": "I0026",
+  "role": "nurse",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": false,
+   "on_duty": true,
+   "emergency": false
+  },
+  "expected": null
+ },
+ {
+  "id": "I0027",
+  "role": "nurse",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": false,
+   "on_duty": true,
+   "emergency": true
+  },
+  "expected": null
+ },
+ {
+  "id": "I0028",
+  "role": "nurse",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": true,
+   "on_duty": false,
+   "emergency": false
+  },
+  "expected": null
+ },
+ {
+  "id": "I0029",
+  "role": "nurse",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": true,
+   "on_duty": false,
+   "emergency": true
+  },
+  "expected": null
+ },
+ {
+  "id": "I0030",
+  "role": "nurse",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": true,
+   "on_duty": true,
+   "emergency": false
+  },
+  "expected": null
+ },
+ {
+  "id": "I0031",
+  "role": "nurse",
+  "action": "read",
+  "resource": "patient_record",
+  "attrs": {
+   "licensed": true,
+   "assigned": true,
+   "on_duty": true,
+   "emergency": true
+  },
+  "expected": null
+ }
+]
