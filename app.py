@@ -426,10 +426,11 @@ if st.session_state.mode == "drafting" and st.session_state.scenario:
         label = f"`{req.role}` / `{req.action}` / `{req.resource}` / attrs: {attrs_str}"
 
         # Use radio for mutual exclusion
+        current_val = st.session_state.anchor_marks.get(key)
         val = st.radio(
             f"{req.id}: {label}",
             options=[None, "Allow", "Deny"],
-            index=[None, "Allow", "Deny"].index(st.session_state.anchor_marks.get(key)),
+            index=[None, "Allow", "Deny"].index(current_val if current_val else None),
             key=f"anchor_{key}",
             label_visibility="collapsed"
         )
