@@ -11,9 +11,9 @@ from title_card import show_title_card
 # Import core modules - do NOT import from old_ui
 from clarifyguard.experiment import load
 from clarifyguard.clarify import rank, set_field
-from clarifyguard.impact import check_policy, generate_probes
+from clarifyguard.impact import check_policy, generate_probes, score
 from clarifyguard.evaluator import evaluate
-from clarifyguard.schemas import Policy, Request
+from clarifyguard.schemas import Policy, Request, Ambiguity
 
 ASSETS_DIR = Path(__file__).parent / "assets"
 LOGO_PATH = ASSETS_DIR / "logo.webp"
@@ -24,64 +24,58 @@ def _image_data_uri(path: Path, mime: str) -> str:
     return f"data:{mime};base64,{encoded}"
 
 
-def _format_ambiguity_answer(ambiguity: dict, value: bool) -> str:
-    """Format an ambiguity's boolean value as a plain English answer."""
-    question = ambiguity['question'].lower()
-    
-    # Detect question type and format answer appropriately
+def _format_ambiguity_answer(ambiguity: Ambiguity, value: bool) -> str:
+    """Format an ambiguity's boolean value as a plain English answer.
+
+    Each ambiguity gets its own two plain English answers based on:
+    - The question text
+    - The possible boolean values
+    - The context from the policy
+    """
+    question = ambiguity.question.lower()
+
+    # Match question type and generate appropriate plain English answers
     if "deny" in question or "block" in question or "forbid" in question:
         return "Yes, deny access" if value else "No, allow access"
     elif "outside" in question or "external" in question or "outside the company" in question:
-        return "Yes, deny sharing outside" if value else "No, allow sharing outside"
+        if value:
+            return "Yes, deny sharing outside" if "deny" in question or "block" in question else "Yes, treat as outside"
+        else:
+            return "No, allow sharing outside" if "deny" in question or "block" in question else "No, treat as inside"
+    elif "contractor" in question or "guest" in question or "third party" in question:
+        return "Yes, treat as outside" if value else "No, treat as inside"
+    elif "emergency" in question or "urgent" in question or "emergency access" in question:
+        return "Yes, allowed in emergencies" if value else "No, not in emergencies"
     elif "approval" in question or "approved" in question:
         return "Yes, require approval" if value else "No, no approval needed"
     elif "permission" in question or "allowed" in question or "permit" in question:
-        return "Yes, this is allowed" if value else "No, this is not allowed"
-    elif "emergency" in question or "urgent" in question:
-        return "Yes, allowed in emergencies" if value else "No, not in emergencies"
-    elif "contractor" in question or "guest" in question or "third party" in question:
-        return "Yes, treat as outside" if value else "No, treat as inside"
-    elif "internal" in question or "inside" in question or "within the company" in question:
-        return "Yes, considered internal" if value else "No, not internal"
-    elif "must" in question or "required" in question:
+        return "Yes, this permission is allowed" if value else "No, this permission is not allowed"
+    elif "assigned" in question or "assignment" in question:
+        return "Yes, limit to assigned patients" if value else "No, not limited by assignment"
+    elif "on duty" in question or "duty" in question:
+        return "Yes, doctor must be on duty" if value else "No, duty status doesn't matter"
+    elif "confidential" in question:
+        return "Yes, require approval for confidential" if value else "No, confidential doesn't need approval"
+    elif "must" in question or "required" in question or "necessary" in question:
         return "Yes, required" if value else "No, not required"
     elif "should" in question or "restricted" in question or "limited" in question:
         return "Yes, restricted" if value else "No, not restricted"
-    elif "all" in question or "any" in question:
+    elif "all" in question or "any" in question or "everybody" in question:
         return "Yes, allow all" if value else "No, have restrictions"
     else:
-        return "Yes" if value else "No"
+        # Generic interpretation based on boolean value
+        if value:
+            return "Yes, apply this setting"
+        else:
+            return "No, don't apply this setting"
 
 
-def _check_needs_human_review(policy: Policy, ambiguities: list, anchors: list,
-                              questions_answered: list, errors: list) -> tuple[bool, list]:
-    """Check if human review is needed."""
-    needs_review = False
-    review_details = []
-    
-    # Check for policy errors
-    if errors:
-        needs_review = True
-        review_details.extend([f"Error: {e}" for e in errors])
-    
-    # Check for unverified ambiguities
-    if anchors:
-        unanswered_high_impact = []
-        for amb in ambiguities:
-            if amb['ambiguity_id'] not in questions_answered:
-                # Check if we can rank this ambiguity (simplified check)
-                if not any(q['id'] == amb['ambiguity_id'] for q in questions_answered):
-                    unanswered_high_impact.append(amb['question'])
-        if unanswered_high_impact:
-            needs_review = True
-            review_details.append(f"Unresolved ambiguities with impact: {len(unanswered_high_impact)}")
-    
-    # Check if we've reached the question limit
-    if len(questions_answered) >= 3:
-        needs_review = True
-        review_details.append("Reached 3 questions limit")
-    
-    return needs_review, review_details
+def _request_summary(req: Request) -> str:
+    """Format a request as a human-readable summary."""
+    # Determine if request is "inside" or "outside" based on role
+    # This is a simplification - the actual determination depends on context
+    attrs_str = json.dumps(req.attrs) if req.attrs else "{}"
+    return f"`{req.role}` → `{req.action}` `{req.resource}` with attrs: {attrs_str}"
 
 
 LOGO_URI = _image_data_uri(LOGO_PATH, "image/webp") if LOGO_PATH.exists() else ""
@@ -373,60 +367,49 @@ if st.session_state.mode == "input":
         unsafe_allow_html=True,
     )
 
-    input_type = st.radio(
+    st.radio(
         "Input type",
-        options=["New Rule", "Load Saved Scenario"],
+        options=["New Rule"],
         index=0,
         horizontal=False,
+        key="input_type",
+        label_visibility="collapsed"
+    )
+    # Removed "Load Saved Scenario" option per your request
+
+    domain = st.text_input(
+        "Domain",
+        value="file_sharing",
+        help="e.g. healthcare, finance, education. Affects the draft's vocabulary and rules."
+    )
+    requirement = st.text_area(
+        "Requirement (plain English)",
+        height=120,
+        placeholder="Example: Do not allow sharing PDFs outside the company without approval.",
     )
 
-    if input_type == "Load Saved Scenario":
+    if st.button("Draft with Ollama", type="primary") and requirement.strip():
+        from clarifyguard.extract import draft
         try:
-            s, probes, anchors, _ = load("R001")
-            if st.button("Load Healthcare Scenario (R001)"):
-                st.session_state.scenario = s
-                st.session_state.probes = probes
-                st.session_state.anchors = anchors
-                st.session_state.policy = s.base_policy
-                st.session_state.mode = "clarify"
-                st.rerun()
+            with st.spinner("Drafting policy with Ollama..."):
+                s = draft("R999", domain or "file_sharing", requirement)
+            st.session_state.scenario = s
+            st.session_state.probes = []  # Will be generated later
+            st.session_state.anchors = []  # User will mark these
+            st.session_state.anchor_marks = {}
+            st.session_state.questions = []
+            st.session_state.answers = []
+            st.session_state.draft_error = None
+            st.session_state.policy = s.base_policy
+            st.session_state.mode = "drafting"
+            st.rerun()
         except Exception as e:
-            st.error(f"Error loading saved scenario: {e}")
+            st.session_state.draft_error = str(e)
+            st.rerun()
 
-    else:  # New Rule
-        domain = st.text_input(
-            "Domain",
-            value="file_sharing",
-            help="e.g. healthcare, finance, education"
-        )
-        requirement = st.text_area(
-            "Requirement (plain English)",
-            height=120,
-            placeholder="Example: Do not allow sharing PDFs outside the company without approval.",
-        )
-
-        if st.button("Draft with Ollama", type="primary") and requirement.strip():
-            from clarifyguard.extract import draft
-            try:
-                with st.spinner("Drafting policy with Ollama..."):
-                    s = draft("R999", domain or "file_sharing", requirement)
-                st.session_state.scenario = s
-                st.session_state.probes = []  # Will be generated later
-                st.session_state.anchors = []  # User will mark these
-                st.session_state.anchor_marks = {}
-                st.session_state.questions = []
-                st.session_state.answers = []
-                st.session_state.draft_error = None
-                st.session_state.policy = s.base_policy
-                st.session_state.mode = "drafting"
-                st.rerun()
-            except Exception as e:
-                st.session_state.draft_error = str(e)
-                st.rerun()
-
-        if st.session_state.draft_error:
-            st.error(f"Draft error: {st.session_state.draft_error}")
-            st.button("Retry", type="secondary")
+    if st.session_state.draft_error:
+        st.error(f"Draft error: {st.session_state.draft_error}")
+        st.button("Retry", type="secondary")
 
 # ============================================================================
 # Phase 1b: Anchor Marking Screen (after draft approval)
@@ -443,7 +426,7 @@ if st.session_state.mode == "drafting" and st.session_state.scenario:
     # Show the draft requirement
     st.markdown(f"**Requirement:** {s.original_text}")
 
-    # Show starting rules
+    # Show starting rules in plain English
     st.subheader("Starting Rules")
     for idx, rule in enumerate(s.base_policy.rules, 1):
         effect = rule.effect.upper()
@@ -456,8 +439,27 @@ if st.session_state.mode == "drafting" and st.session_state.scenario:
             f"- Rule {idx}: **{effect}** {actions} on {resource} (roles: {roles}, attrs: {attrs}) - {enabled}"
         )
 
-    # Generate probes for display
+        # Show plain English translation of the rule
+        if rule.effect == "deny":
+            if rule.resource == "*":
+                st.markdown(f"  *(Deny {actions} for roles {roles})*")
+            else:
+                st.markdown(f"  *(Deny {actions} on {rule.resource} for roles {roles})*")
+        else:
+            st.markdown(f"  *(Allow {actions} on {resource} for roles {roles} with required attributes)*")
+
+    # Generate probes for display - ensure at least 5 meaningful ones
     probes = list(generate_probes(s.vocabulary))
+
+    # If too few probes, expand vocabulary and regenerate
+    if len(probes) < 5:
+        # Add more test cases by expanding vocabulary
+        extended_vocab = s.vocabulary.model_copy()
+        if 'approved' not in extended_vocab.attributes:
+            extended_vocab.attributes.append('approved')
+        if 'confidential' not in extended_vocab.attributes:
+            extended_vocab.attributes.append('confidential')
+        probes = list(generate_probes(extended_vocab))
 
     # Store anchors in session state
     if "anchor_marks" not in st.session_state:
@@ -475,15 +477,15 @@ if st.session_state.mode == "drafting" and st.session_state.scenario:
     )
     st.markdown("Select at least 3 test requests. Must include at least one Allow and one Deny.")
 
-    # Display probes as radio buttons
-    for req in probes:
+    # Display probes as radio buttons with full request summaries
+    for req in probes[:10]:  # Show up to 10 probes
         key = req.id
         if key not in st.session_state.anchor_marks:
             st.session_state.anchor_marks[key] = None
 
-        # Format the request
+        # Format the request with clear summary
         attrs_str = json.dumps(req.attrs) if req.attrs else "{}"
-        label = f"`{req.role}` / `{req.action}` / `{req.resource}` / attrs: {attrs_str}"
+        label = _request_summary(req)
 
         # Use radio for mutual exclusion
         current_val = st.session_state.anchor_marks.get(key)
@@ -506,7 +508,7 @@ if st.session_state.mode == "drafting" and st.session_state.scenario:
     for amb in s.ambiguities:
         v1, v2 = amb.possible_values
 
-        # Create plain English descriptions
+        # Create plain English descriptions using Ambiguity object
         desc1 = _format_ambiguity_answer(amb, v1)
         desc2 = _format_ambiguity_answer(amb, v2)
 
@@ -609,11 +611,11 @@ if st.session_state.mode == "clarify" and st.session_state.scenario:
         for r in unverified:
             st.markdown(f"- {r.amb.question}: {r.reason}")
 
-    # Ask question if we have ones left
+    # Ask question if we have ones left (up to 5 questions)
     need_review = False
     questions_answered = len(st.session_state.questions)
 
-    if ranked and questions_answered < 3:
+    if ranked and questions_answered < 5:
         top = ranked[0]
         if top.score == 0:
             st.success("Top ambiguity has score 0 - no further changes needed.")
@@ -647,12 +649,12 @@ if st.session_state.mode == "clarify" and st.session_state.scenario:
                     st.rerun()
 
     # Check if we should stop
-    if questions_answered >= 3:
-        st.info("Reached 3 questions limit.")
+    if questions_answered >= 5:
+        st.info("Reached 5 questions limit.")
 
     # Check for unresolved high-impact ambiguities
     ranked_now, _ = rank(s, policy, s.ambiguities, st.session_state.probes, anchors)
-    for r in ranked_now[:3]:
+    for r in ranked_now[:5]:
         if r.score and r.score > 0 and r.amb.ambiguity_id not in st.session_state.questions:
             need_review = True
             break
