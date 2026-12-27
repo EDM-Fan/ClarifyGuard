@@ -11,7 +11,7 @@ from title_card import show_title_card
 # Import core modules - do NOT import from old_ui
 from clarifyguard.experiment import load
 from clarifyguard.clarify import rank, set_field
-from clarifyguard.impact import check_policy, generate_probes, score
+from clarifyguard.impact import check_policy, generate_probes
 from clarifyguard.evaluator import evaluate
 from clarifyguard.schemas import Policy, Request, Ambiguity
 
@@ -24,58 +24,28 @@ def _image_data_uri(path: Path, mime: str) -> str:
     return f"data:{mime};base64,{encoded}"
 
 
-def _format_ambiguity_answer(ambiguity: Ambiguity, value: bool) -> str:
-    """Format an ambiguity's boolean value as a plain English answer.
-
-    Each ambiguity gets its own two plain English answers based on:
-    - The question text
-    - The possible boolean values
-    - The context from the policy
-    """
-    question = ambiguity.question.lower()
-
-    # Match question type and generate appropriate plain English answers
-    if "deny" in question or "block" in question or "forbid" in question:
-        return "Yes, deny access" if value else "No, allow access"
-    elif "outside" in question or "external" in question or "outside the company" in question:
-        if value:
-            return "Yes, deny sharing outside" if "deny" in question or "block" in question else "Yes, treat as outside"
-        else:
-            return "No, allow sharing outside" if "deny" in question or "block" in question else "No, treat as inside"
-    elif "contractor" in question or "guest" in question or "third party" in question:
-        return "Yes, treat as outside" if value else "No, treat as inside"
-    elif "emergency" in question or "urgent" in question or "emergency access" in question:
-        return "Yes, allowed in emergencies" if value else "No, not in emergencies"
-    elif "approval" in question or "approved" in question:
-        return "Yes, require approval" if value else "No, no approval needed"
-    elif "permission" in question or "allowed" in question or "permit" in question:
-        return "Yes, this permission is allowed" if value else "No, this permission is not allowed"
-    elif "assigned" in question or "assignment" in question:
-        return "Yes, limit to assigned patients" if value else "No, not limited by assignment"
-    elif "on duty" in question or "duty" in question:
-        return "Yes, doctor must be on duty" if value else "No, duty status doesn't matter"
-    elif "confidential" in question:
-        return "Yes, require approval for confidential" if value else "No, confidential doesn't need approval"
-    elif "must" in question or "required" in question or "necessary" in question:
-        return "Yes, required" if value else "No, not required"
-    elif "should" in question or "restricted" in question or "limited" in question:
-        return "Yes, restricted" if value else "No, not restricted"
-    elif "all" in question or "any" in question or "everybody" in question:
-        return "Yes, allow all" if value else "No, have restrictions"
-    else:
-        # Generic interpretation based on boolean value
-        if value:
-            return "Yes, apply this setting"
-        else:
-            return "No, don't apply this setting"
+def _request_sentence(req: Request) -> str:
+    """Format a request as a plain English sentence."""
+    inside = req.attrs.get("inside_company", True)
+    location = "inside" if inside else "outside"
+    return f"{req.role} wants to {req.action} {req.resource} {location}"
 
 
-def _request_summary(req: Request) -> str:
-    """Format a request as a human-readable summary."""
-    # Determine if request is "inside" or "outside" based on role
-    # This is a simplification - the actual determination depends on context
-    attrs_str = json.dumps(req.attrs) if req.attrs else "{}"
-    return f"`{req.role}` → `{req.action}` `{req.resource}` with attrs: {attrs_str}"
+def _rule_description(rule) -> str:
+    """Convert a rule to plain English including its conditions."""
+    parts = []
+    parts.append(f"{rule.effect.upper()} {', '.join(rule.actions)}")
+    parts.append(f"on {rule.resource}")
+    parts.append(f"for roles: {', '.join(rule.roles)}")
+    if rule.require:
+        conds = []
+        for attr, needed in rule.require.items():
+            if needed:
+                conds.append(f"must have {attr}")
+            else:
+                conds.append(f"must not have {attr}")
+        parts.append(f"when: {', '.join(conds)}")
+    return " ".join(parts)
 
 
 LOGO_URI = _image_data_uri(LOGO_PATH, "image/webp") if LOGO_PATH.exists() else ""
@@ -367,16 +337,6 @@ if st.session_state.mode == "input":
         unsafe_allow_html=True,
     )
 
-    st.radio(
-        "Input type",
-        options=["New Rule"],
-        index=0,
-        horizontal=False,
-        key="input_type",
-        label_visibility="collapsed"
-    )
-    # Removed "Load Saved Scenario" option per your request
-
     domain = st.text_input(
         "Domain",
         value="file_sharing",
@@ -426,39 +386,36 @@ if st.session_state.mode == "drafting" and st.session_state.scenario:
     # Show the draft requirement
     st.markdown(f"**Requirement:** {s.original_text}")
 
-    # Show starting rules in plain English
+    # Show starting rules in plain English with conditions
     st.subheader("Starting Rules")
-    for idx, rule in enumerate(s.base_policy.rules, 1):
-        effect = rule.effect.upper()
-        roles = ", ".join(rule.roles)
-        actions = ", ".join(rule.actions)
-        resource = rule.resource
-        attrs = ", ".join(f"{k}={v}" for k, v in rule.require.items()) if rule.require else "none"
-        enabled = "enabled" if rule.enabled else "disabled"
-        st.markdown(
-            f"- Rule {idx}: **{effect}** {actions} on {resource} (roles: {roles}, attrs: {attrs}) - {enabled}"
-        )
+    st.markdown("Review and edit each rule's condition text before approving.")
 
-        # Show plain English translation of the rule
-        if rule.effect == "deny":
-            if rule.resource == "*":
-                st.markdown(f"  *(Deny {actions} for roles {roles})*")
-            else:
-                st.markdown(f"  *(Deny {actions} on {rule.resource} for roles {roles})*")
-        else:
-            st.markdown(f"  *(Allow {actions} on {resource} for roles {roles} with required attributes)*")
+    rule_conditions = {}
+    for idx, rule in enumerate(s.base_policy.rules, 1):
+        desc = _rule_description(rule)
+        st.markdown(f"- Rule {idx}: **{desc}**")
+        condition_key = f"rule_condition_{rule.id}"
+        if condition_key not in st.session_state:
+            st.session_state[condition_key] = desc
+        edited = st.text_area(
+            f"Edit condition for Rule {idx}: {rule.id}",
+            value=st.session_state[condition_key],
+            height=80,
+            key=f"rule_condition_input_{rule.id}",
+        )
+        st.session_state[condition_key] = edited
+        rule_conditions[rule.id] = edited
 
     # Generate probes for display - ensure at least 5 meaningful ones
     probes = list(generate_probes(s.vocabulary))
 
     # If too few probes, expand vocabulary and regenerate
     if len(probes) < 5:
-        # Add more test cases by expanding vocabulary
         extended_vocab = s.vocabulary.model_copy()
+        if 'inside_company' not in extended_vocab.attributes:
+            extended_vocab.attributes.append('inside_company')
         if 'approved' not in extended_vocab.attributes:
             extended_vocab.attributes.append('approved')
-        if 'confidential' not in extended_vocab.attributes:
-            extended_vocab.attributes.append('confidential')
         probes = list(generate_probes(extended_vocab))
 
     # Store anchors in session state
@@ -477,20 +434,19 @@ if st.session_state.mode == "drafting" and st.session_state.scenario:
     )
     st.markdown("Select at least 3 test requests. Must include at least one Allow and one Deny.")
 
-    # Display probes as radio buttons with full request summaries
+    # Display probes as sentences with radio buttons
     for req in probes[:10]:  # Show up to 10 probes
         key = req.id
         if key not in st.session_state.anchor_marks:
             st.session_state.anchor_marks[key] = None
 
-        # Format the request with clear summary
-        attrs_str = json.dumps(req.attrs) if req.attrs else "{}"
-        label = _request_summary(req)
+        # Format the request as a plain English sentence (no JSON attrs)
+        sentence = _request_sentence(req)
 
         # Use radio for mutual exclusion
         current_val = st.session_state.anchor_marks.get(key)
         val = st.radio(
-            f"{req.id}: {label}",
+            f"{req.id}: {sentence}",
             options=[None, "Allow", "Deny"],
             index=[None, "Allow", "Deny"].index(current_val if current_val else None),
             key=f"anchor_{key}",
@@ -498,7 +454,7 @@ if st.session_state.mode == "drafting" and st.session_state.scenario:
         )
         st.session_state.anchor_marks[key] = val
 
-    # Show ambiguities with plain English answers
+    # Show ambiguities with plain English answers (from schema, no guessing)
     st.markdown(
         "---",
         unsafe_allow_html=True,
@@ -508,9 +464,9 @@ if st.session_state.mode == "drafting" and st.session_state.scenario:
     for amb in s.ambiguities:
         v1, v2 = amb.possible_values
 
-        # Create plain English descriptions using Ambiguity object
-        desc1 = _format_ambiguity_answer(amb, v1)
-        desc2 = _format_ambiguity_answer(amb, v2)
+        # Use the schema's answer_true/answer_false directly - no keyword guessing
+        desc1 = amb.answer_true if v1 else amb.answer_false
+        desc2 = amb.answer_true if v2 else amb.answer_false
 
         st.markdown(f"""
         **{amb.question}**

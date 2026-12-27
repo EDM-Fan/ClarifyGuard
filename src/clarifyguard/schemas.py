@@ -35,6 +35,8 @@ class Ambiguity(Strict):
     policy_path: str
     possible_values: list[bool] = Field(min_length=2, max_length=2)
     question: str
+    answer_true: str  # Plain English explanation of what value=True means
+    answer_false: str  # Plain English explanation of what value=False means
     current_value: bool | None = None
     status: Literal["unresolved", "resolved"] = "unresolved"
 

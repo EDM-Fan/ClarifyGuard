@@ -22,7 +22,7 @@ def test_draft_screen_with_mocked_draft():
         roles=['employee', 'contractor', 'guest', 'manager'],
         actions=['share', 'download', 'read'],
         resources=['pdf', 'docx', 'confidential_doc'],
-        attributes=['approved', 'confidential', 'on_duty']
+        attributes=['approved', 'confidential', 'inside_company']
     )
 
     base_policy = Policy(rules=[
@@ -32,7 +32,7 @@ def test_draft_screen_with_mocked_draft():
             roles=['*'],
             actions=['share'],
             resource='pdf',
-            require={'outside_company': True},  # This is the problematic field
+            require={'outside_company': True},  # deny applies only when outside_company=True
             enabled=True
         ),
         Rule(
@@ -53,28 +53,36 @@ def test_draft_screen_with_mocked_draft():
             field='outside_company',
             policy_path='$.rules[0].require.outside_company',
             possible_values=[True, False],
-            question='Are contractors considered outside the company?'
+            question='Are contractors considered outside the company?',
+            answer_true='Yes, contractors are treated as outside and blocked from sharing',
+            answer_false='No, contractors are treated as inside and can share',
         ),
         Ambiguity(
             ambiguity_id='A02',
             field='approval_required',
             policy_path='$.rules[1].require.approved',
             possible_values=[True, False],
-            question='Is approval required before sharing?'
+            question='Is approval required before sharing?',
+            answer_true='Yes, approval is required - sharing without approval is blocked',
+            answer_false='No, approval is not required - sharing is allowed without approval',
         ),
         Ambiguity(
             ambiguity_id='A03',
             field='guest_access',
             policy_path='$.rules[0].enabled',
             possible_values=[True, False],
-            question='Can guests share PDFs at all?'
+            question='Can guests share PDFs at all?',
+            answer_true='Yes, guests are allowed to share PDFs',
+            answer_false='No, guests are blocked from sharing PDFs',
         ),
         Ambiguity(
             ambiguity_id='A04',
             field='confidential_flag',
             policy_path='$.rules[0].require.confidential',
             possible_values=[True, False],
-            question='Must confidential files require special approval?'
+            question='Must confidential files require special approval?',
+            answer_true='Yes, confidential files require special approval',
+            answer_false='No, confidential files do not require special approval',
         ),
     ]
 
@@ -93,32 +101,32 @@ def test_draft_screen_with_mocked_draft():
         assert isinstance(amb, Ambiguity), f"Ambiguity should be Ambiguity object, got {type(amb)}"
         assert hasattr(amb, 'question'), "Ambiguity should have 'question' attribute"
 
+    # Verify each ambiguity has plain English answers (not bare True/False)
+    for amb in s.ambiguities:
+        assert amb.answer_true, f"Ambiguity {amb.ambiguity_id} should have answer_true"
+        assert amb.answer_false, f"Ambiguity {amb.ambiguity_id} should have answer_false"
+        assert amb.answer_true != amb.answer_false, f"Answers should differ for {amb.question}"
+        assert "True" not in amb.answer_true, f"answer_true should not contain bare 'True'"
+        assert "False" not in amb.answer_true, f"answer_true should not contain bare 'False'"
+        assert "True" not in amb.answer_false, f"answer_false should not contain bare 'True'"
+        assert "False" not in amb.answer_false, f"answer_false should not contain bare 'False'"
+
     # Generate probes - should get more than 5
     from clarifyguard.impact import generate_probes
     probes = list(generate_probes(vocab))
     assert len(probes) >= 5, f"Expected at least 5 probes, got {len(probes)}"
 
-    # Test that _format_ambiguity_answer works with Ambiguity objects
-    from app import _format_ambiguity_answer
-
-    for amb in s.ambiguities:
-        v1, v2 = amb.possible_values
-        desc1 = _format_ambiguity_answer(amb, v1)
-        desc2 = _format_ambiguity_answer(amb, v2)
-
-        # Answers should be different strings
-        assert desc1 != desc2, f"Answers should be different for {amb.question}"
-        # Answers should be plain English, not "True/False"
-        assert "True" not in desc1 and "True" not in desc2, f"Answer should not contain 'True'"
-        assert "False" not in desc1 and "False" not in desc2, f"Answer should not contain 'False'"
+    # Test that request sentences show plain English (who/action/resource/location)
+    from app import _request_sentence
+    for req in probes[:5]:
+        sentence = _request_sentence(req)
+        assert isinstance(sentence, str)
+        assert len(sentence) > 0
 
     # Test anchor validation logic
-    from app import _request_summary
-
-    # Verify we can create requests
     test_requests = [
-        Request(id='test1', role='employee', action='share', resource='pdf', attrs={'approved': True}, expected='Allow'),
-        Request(id='test2', role='guest', action='share', resource='pdf', attrs={}, expected='Deny'),
+        Request(id='test1', role='employee', action='share', resource='pdf', attrs={'inside_company': True}, expected='Allow'),
+        Request(id='test2', role='guest', action='share', resource='pdf', attrs={'inside_company': False}, expected='Deny'),
     ]
 
     # Count Allow and Deny
@@ -129,55 +137,20 @@ def test_draft_screen_with_mocked_draft():
     assert deny_count >= 1, "Should have at least one Deny"
 
 
-def test_ambiguity_answer_formatting():
-    """Test that ambiguity answers are correctly formatted as plain English."""
-    from app import _format_ambiguity_answer
+def test_request_sentence():
+    """Test that request summaries are readable plain English sentences."""
+    from app import _request_sentence
 
-    # Test various question types - answers should be different for True vs False
-    # and should be plain English (no bare True/False)
-    test_questions = [
-        'Are contractors considered outside the company?',
-        'Is approval required before sharing?',
-        'Can guests share PDFs at all?',
-        'Must confidential files require special approval?',
-        'Should employees need approval?',
-    ]
-
-    for question in test_questions:
-        amb = Ambiguity(
-            ambiguity_id='test',
-            field='test_field',
-            policy_path='$.rules[0].require.test',
-            possible_values=[True, False],
-            question=question
-        )
-        desc_true = _format_ambiguity_answer(amb, True)
-        desc_false = _format_ambiguity_answer(amb, False)
-
-        # Answers should be different strings
-        assert desc_true != desc_false, f"Answers should differ for Q='{question}'"
-        # Answers should be plain English, not "True/False"
-        assert "True" not in desc_true and "True" not in desc_false, f"Answer should not contain 'True'"
-        assert "False" not in desc_true and "False" not in desc_false, f"Answer should not contain 'False'"
-        # Answers should be meaningful
-        assert len(desc_true) > 3, f"Answer should have content: {desc_true}"
-        assert len(desc_false) > 3, f"Answer should have content: {desc_false}"
-
-
-def test_request_summary():
-    """Test that request summaries are readable."""
-    from app import _request_summary
-
-    # Test request with attributes
-    req1 = Request(id='test1', role='employee', action='share', resource='pdf', attrs={'approved': True})
-    summary1 = _request_summary(req1)
+    # Test request with inside_company attribute
+    req1 = Request(id='test1', role='employee', action='share', resource='pdf', attrs={'inside_company': True})
+    summary1 = _request_sentence(req1)
     assert 'employee' in summary1
     assert 'share' in summary1
     assert 'pdf' in summary1
-    assert 'approved' in summary1
+    assert 'inside' in summary1
 
-    # Test request without attributes
-    req2 = Request(id='test2', role='guest', action='read', resource='confidential_doc', attrs={})
-    summary2 = _request_summary(req2)
+    # Test request outside company
+    req2 = Request(id='test2', role='guest', action='read', resource='confidential_doc', attrs={'inside_company': False})
+    summary2 = _request_sentence(req2)
     assert 'guest' in summary2
-    assert '{}' in summary2 or 'attrs' in summary2.lower()
+    assert 'outside' in summary2

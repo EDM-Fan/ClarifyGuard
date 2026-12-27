@@ -79,7 +79,9 @@
     true,
     false
    ],
-   "question": "Should nurses have an explicit deny rule?"
+   "question": "Should nurses have an explicit deny rule?",
+   "answer_true": "Yes, nurses are explicitly denied access to patient records",
+   "answer_false": "No, nurses are not explicitly denied - they have default access based on other rules"
   },
   {
    "ambiguity_id": "A02",
@@ -89,7 +91,9 @@
     true,
     false
    ],
-   "question": "Can any licensed doctor read records in an emergency?"
+   "question": "Can any licensed doctor read records in an emergency?",
+   "answer_true": "Yes, emergency access is enabled - licensed doctors can read in emergencies",
+   "answer_false": "No, emergency access is disabled - licensed doctors cannot read in emergencies"
   },
   {
    "ambiguity_id": "A03",
@@ -99,7 +103,9 @@
     true,
     false
    ],
-   "question": "Limit access to assigned patients?"
+   "question": "Limit access to assigned patients?",
+   "answer_true": "Yes, access is limited to assigned patients only - only assigned patients can be read",
+   "answer_false": "No, assignment requirement is removed - any patient can be accessed"
   },
   {
    "ambiguity_id": "A04",
@@ -109,7 +115,9 @@
     true,
     false
    ],
-   "question": "Must the doctor be on duty?"
+   "question": "Must the doctor be on duty?",
+   "answer_true": "Yes, the doctor must be on duty - only on-duty doctors can access records",
+   "answer_false": "No, duty status does not matter - any doctor can access regardless of duty status"
   }
  ],
  "answers": {
