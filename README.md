@@ -6,6 +6,7 @@
     pytest
     python -m clarifyguard.experiment          # offline: B1, B3, B5
     python -m clarifyguard.clarify R001        # interactive questions
+    streamlit run app.py                      # Streamlit app (interactive GUI)
 
 With a model: copy `.env.example` to `.env`, fill it in, then
 `python -m clarifyguard.experiment --llm --runs 3` (B1-B5), or
