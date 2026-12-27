@@ -11,9 +11,9 @@ from title_card import show_title_card
 # Import core modules - do NOT import from old_ui
 from clarifyguard.experiment import load
 from clarifyguard.clarify import rank, set_field
-from clarifyguard.impact import check_policy, generate_probes, score
+from clarifyguard.impact import check_policy, generate_probes
 from clarifyguard.evaluator import evaluate
-from clarifyguard.schemas import Policy, Request, Ambiguity
+from clarifyguard.schemas import Policy, Request
 
 ASSETS_DIR = Path(__file__).parent / "assets"
 LOGO_PATH = ASSETS_DIR / "logo.webp"
@@ -24,35 +24,64 @@ def _image_data_uri(path: Path, mime: str) -> str:
     return f"data:{mime};base64,{encoded}"
 
 
-def _format_ambiguity_answer(amb: Ambiguity, value: bool) -> str:
+def _format_ambiguity_answer(ambiguity: dict, value: bool) -> str:
     """Format an ambiguity's boolean value as a plain English answer."""
-    question_lower = amb.question.lower()
-    field = amb.field.lower()
-
+    question = ambiguity['question'].lower()
+    
     # Detect question type and format answer appropriately
-    if "deny" in question_lower or "block" in question_lower:
-        return "Yes, block access" if value else "No, allow access"
-    elif "outside" in question_lower or "external" in question_lower:
+    if "deny" in question or "block" in question or "forbid" in question:
+        return "Yes, deny access" if value else "No, allow access"
+    elif "outside" in question or "external" in question or "outside the company" in question:
         return "Yes, deny sharing outside" if value else "No, allow sharing outside"
-    elif "approval" in question_lower or "approved" in question_lower:
+    elif "approval" in question or "approved" in question:
         return "Yes, require approval" if value else "No, no approval needed"
-    elif "allowed" in question_lower or "permission" in question_lower:
-        return "Yes, this permission is allowed" if value else "No, this permission is not allowed"
-    elif "emergency" in question_lower:
+    elif "permission" in question or "allowed" in question or "permit" in question:
+        return "Yes, this is allowed" if value else "No, this is not allowed"
+    elif "emergency" in question or "urgent" in question:
         return "Yes, allowed in emergencies" if value else "No, not in emergencies"
-    elif "contractor" in question_lower or "guest" in question_lower:
+    elif "contractor" in question or "guest" in question or "third party" in question:
         return "Yes, treat as outside" if value else "No, treat as inside"
-    elif "internal" in question_lower or "inside" in question_lower:
+    elif "internal" in question or "inside" in question or "within the company" in question:
         return "Yes, considered internal" if value else "No, not internal"
+    elif "must" in question or "required" in question:
+        return "Yes, required" if value else "No, not required"
+    elif "should" in question or "restricted" in question or "limited" in question:
+        return "Yes, restricted" if value else "No, not restricted"
+    elif "all" in question or "any" in question:
+        return "Yes, allow all" if value else "No, have restrictions"
     else:
-        # Generic interpretation based on policy_path
-        if "enabled" in amb.policy_path:
-            return "Yes, this rule is active" if value else "No, this rule is inactive"
-        elif "require" in amb.policy_path:
-            attr_name = amb.policy_path.split(".")[-1] if "." in amb.policy_path else amb.field
-            return f"Yes, require {attr_name}" if value else f"No, do not require {attr_name}"
-        else:
-            return "Yes" if value else "No"
+        return "Yes" if value else "No"
+
+
+def _check_needs_human_review(policy: Policy, ambiguities: list, anchors: list,
+                              questions_answered: list, errors: list) -> tuple[bool, list]:
+    """Check if human review is needed."""
+    needs_review = False
+    review_details = []
+    
+    # Check for policy errors
+    if errors:
+        needs_review = True
+        review_details.extend([f"Error: {e}" for e in errors])
+    
+    # Check for unverified ambiguities
+    if anchors:
+        unanswered_high_impact = []
+        for amb in ambiguities:
+            if amb['ambiguity_id'] not in questions_answered:
+                # Check if we can rank this ambiguity (simplified check)
+                if not any(q['id'] == amb['ambiguity_id'] for q in questions_answered):
+                    unanswered_high_impact.append(amb['question'])
+        if unanswered_high_impact:
+            needs_review = True
+            review_details.append(f"Unresolved ambiguities with impact: {len(unanswered_high_impact)}")
+    
+    # Check if we've reached the question limit
+    if len(questions_answered) >= 3:
+        needs_review = True
+        review_details.append("Reached 3 questions limit")
+    
+    return needs_review, review_details
 
 
 LOGO_URI = _image_data_uri(LOGO_PATH, "image/webp") if LOGO_PATH.exists() else ""
@@ -487,7 +516,7 @@ if st.session_state.mode == "drafting" and st.session_state.scenario:
         - 2) {desc2}
         """)
 
-    # Count how many anchors are marked, with At least one Allow and one Deny
+    # Count how many anchors are marked, with validation for At least one Allow and one Deny
     allow_count = sum(1 for v in st.session_state.anchor_marks.values() if v == "Allow")
     deny_count = sum(1 for v in st.session_state.anchor_marks.values() if v == "Deny")
     marked_count = allow_count + deny_count
