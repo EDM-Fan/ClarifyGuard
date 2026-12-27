@@ -1,0 +1,42 @@
+[
+  {
+    "id": "I0000",
+    "role": "employee",
+    "action": "share",
+    "resource": "pdf",
+    "attrs": {
+      "outside_company": true
+    },
+    "expected": null
+  },
+  {
+    "id": "I0001",
+    "role": "employee",
+    "action": "share",
+    "resource": "pdf",
+    "attrs": {
+      "outside_company": false
+    },
+    "expected": null
+  },
+  {
+    "id": "I0002",
+    "role": "contractor",
+    "action": "share",
+    "resource": "pdf",
+    "attrs": {
+      "outside_company": true
+    },
+    "expected": null
+  },
+  {
+    "id": "I0003",
+    "role": "contractor",
+    "action": "share",
+    "resource": "pdf",
+    "attrs": {
+      "outside_company": false
+    },
+    "expected": null
+  }
+]

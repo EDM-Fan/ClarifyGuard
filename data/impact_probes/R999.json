@@ -1,0 +1,178 @@
+[
+  {
+    "id": "I0000",
+    "role": "employee",
+    "action": "share",
+    "resource": "pdf",
+    "attrs": {
+      "inside_company": true,
+      "outside_company": false
+    },
+    "expected": null
+  },
+  {
+    "id": "I0001",
+    "role": "employee",
+    "action": "share",
+    "resource": "pdf",
+    "attrs": {
+      "inside_company": false,
+      "outside_company": true
+    },
+    "expected": null
+  },
+  {
+    "id": "I0002",
+    "role": "employee",
+    "action": "share",
+    "resource": "docx",
+    "attrs": {
+      "inside_company": true,
+      "outside_company": false
+    },
+    "expected": null
+  },
+  {
+    "id": "I0003",
+    "role": "employee",
+    "action": "share",
+    "resource": "docx",
+    "attrs": {
+      "inside_company": false,
+      "outside_company": true
+    },
+    "expected": null
+  },
+  {
+    "id": "I0004",
+    "role": "employee",
+    "action": "download",
+    "resource": "pdf",
+    "attrs": {
+      "inside_company": true,
+      "outside_company": false
+    },
+    "expected": null
+  },
+  {
+    "id": "I0005",
+    "role": "employee",
+    "action": "download",
+    "resource": "pdf",
+    "attrs": {
+      "inside_company": false,
+      "outside_company": true
+    },
+    "expected": null
+  },
+  {
+    "id": "I0006",
+    "role": "employee",
+    "action": "download",
+    "resource": "docx",
+    "attrs": {
+      "inside_company": true,
+      "outside_company": false
+    },
+    "expected": null
+  },
+  {
+    "id": "I0007",
+    "role": "employee",
+    "action": "download",
+    "resource": "docx",
+    "attrs": {
+      "inside_company": false,
+      "outside_company": true
+    },
+    "expected": null
+  },
+  {
+    "id": "I0008",
+    "role": "contractor",
+    "action": "share",
+    "resource": "pdf",
+    "attrs": {
+      "inside_company": true,
+      "outside_company": false
+    },
+    "expected": null
+  },
+  {
+    "id": "I0009",
+    "role": "contractor",
+    "action": "share",
+    "resource": "pdf",
+    "attrs": {
+      "inside_company": false,
+      "outside_company": true
+    },
+    "expected": null
+  },
+  {
+    "id": "I0010",
+    "role": "contractor",
+    "action": "share",
+    "resource": "docx",
+    "attrs": {
+      "inside_company": true,
+      "outside_company": false
+    },
+    "expected": null
+  },
+  {
+    "id": "I0011",
+    "role": "contractor",
+    "action": "share",
+    "resource": "docx",
+    "attrs": {
+      "inside_company": false,
+      "outside_company": true
+    },
+    "expected": null
+  },
+  {
+    "id": "I0012",
+    "role": "contractor",
+    "action": "download",
+    "resource": "pdf",
+    "attrs": {
+      "inside_company": true,
+      "outside_company": false
+    },
+    "expected": null
+  },
+  {
+    "id": "I0013",
+    "role": "contractor",
+    "action": "download",
+    "resource": "pdf",
+    "attrs": {
+      "inside_company": false,
+      "outside_company": true
+    },
+    "expected": null
+  },
+  {
+    "id": "I0014",
+    "role": "contractor",
+    "action": "download",
+    "resource": "docx",
+    "attrs": {
+      "inside_company": true,
+      "outside_company": false
+    },
+    "expected": null
+  },
+  {
+    "id": "I0015",
+    "role": "contractor",
+    "action": "download",
+    "resource": "docx",
+    "attrs": {
+      "inside_company": false,
+      "outside_company": true
+    },
+    "expected": null
+  }
+]

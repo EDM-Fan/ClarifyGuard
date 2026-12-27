@@ -26,26 +26,37 @@ def _image_data_uri(path: Path, mime: str) -> str:
 
 def _request_sentence(req: Request) -> str:
     """Format a request as a plain English sentence."""
-    inside = req.attrs.get("inside_company", True)
-    location = "inside" if inside else "outside"
+    outside = req.attrs.get("outside_company", False)
+    if outside:
+        location = "outside the company"
+    else:
+        location = "inside the company"
     return f"{req.role} wants to {req.action} {req.resource} {location}"
 
 
-def _rule_description(rule) -> str:
-    """Convert a rule to plain English including its conditions."""
-    parts = []
-    parts.append(f"{rule.effect.upper()} {', '.join(rule.actions)}")
-    parts.append(f"on {rule.resource}")
-    parts.append(f"for roles: {', '.join(rule.roles)}")
+def _rule_sentence(rule) -> str:
+    """Convert a rule to a plain English sentence."""
+    effect = "Block" if rule.effect == "deny" else "Allow"
+    roles_str = ", ".join(rule.roles) if "*" not in rule.roles else "everyone"
+    actions_str = ", ".join(rule.actions)
+    resource = rule.resource
+
     if rule.require:
-        conds = []
-        for attr, needed in rule.require.items():
-            if needed:
-                conds.append(f"must have {attr}")
+        if "outside_company" in rule.require:
+            if rule.require["outside_company"]:
+                location = "outside the company"
             else:
-                conds.append(f"must not have {attr}")
-        parts.append(f"when: {', '.join(conds)}")
-    return " ".join(parts)
+                location = "inside the company"
+        else:
+            location = "inside and outside"
+    else:
+        location = "inside and outside"
+
+    if rule.require.get("inside_company"):
+        location = "inside the company"
+    elif not rule.require:
+        location = "both inside and outside the company"
+    return f"{effect} {actions_str} on {resource} by {roles_str} {location}"
 
 
 LOGO_URI = _image_data_uri(LOGO_PATH, "image/webp") if LOGO_PATH.exists() else ""
@@ -68,7 +79,8 @@ defaults = {
     "answers": [],
     "error": None,
     "draft_error": None,
-    "anchor_marks": {},  # req_id -> "Allow" or "Deny"
+    "anchor_marks": {},  # req_index -> "Allow" or "Deny"
+    "rule_edits": {},    # rule_index -> {effect, roles, actions, resource, location}
 }
 for key, val in defaults.items():
     if key not in st.session_state:
@@ -368,7 +380,7 @@ if st.session_state.mode == "input":
             st.rerun()
 
     if st.session_state.draft_error:
-        st.error(f"Draft error: {st.session_state.draft_error}")
+        st.error(st.session_state.draft_error)
         st.button("Retry", type="secondary")
 
 # ============================================================================
@@ -386,25 +398,69 @@ if st.session_state.mode == "drafting" and st.session_state.scenario:
     # Show the draft requirement
     st.markdown(f"**Requirement:** {s.original_text}")
 
-    # Show starting rules in plain English with conditions
+    # Show starting rules as plain English sentences with dropdowns
     st.subheader("Starting Rules")
-    st.markdown("Review and edit each rule's condition text before approving.")
+    st.markdown("Each rule controls access. Edit rule fields using the dropdowns below.")
 
-    rule_conditions = {}
+    # Initialize rule_edits in session state if needed
+    if "rule_edits" not in st.session_state:
+        st.session_state.rule_edits = {}
+
     for idx, rule in enumerate(s.base_policy.rules, 1):
-        desc = _rule_description(rule)
-        st.markdown(f"- Rule {idx}: **{desc}**")
-        condition_key = f"rule_condition_{rule.id}"
-        if condition_key not in st.session_state:
-            st.session_state[condition_key] = desc
-        edited = st.text_area(
-            f"Edit condition for Rule {idx}: {rule.id}",
-            value=st.session_state[condition_key],
-            height=80,
-            key=f"rule_condition_input_{rule.id}",
-        )
-        st.session_state[condition_key] = edited
-        rule_conditions[rule.id] = edited
+        # Build sentence representation of the rule
+        sentence = _rule_sentence(rule)
+        st.markdown(f"**Rule {idx}:** {sentence}")
+
+        # Dropdown editors for rule properties
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            new_effect = st.selectbox(
+                f"Effect for Rule {idx}",
+                options=["Allow", "Block"],
+                index=0 if rule.effect == "allow" else 1,
+                key=f"effect_{idx}"
+            )
+        with col2:
+            new_roles = st.multiselect(
+                f"Who for Rule {idx}",
+                options=s.vocabulary.roles,
+                default=rule.roles if "*" not in rule.roles else s.vocabulary.roles,
+                key=f"roles_{idx}"
+            )
+        with col3:
+            new_action = st.selectbox(
+                f"Action for Rule {idx}",
+                options=s.vocabulary.actions,
+                index=s.vocabulary.actions.index(rule.actions[0]) if rule.actions else 0,
+                key=f"action_{idx}"
+            )
+
+        col4, col5 = st.columns(2)
+        with col4:
+            new_resource = st.selectbox(
+                f"File for Rule {idx}",
+                options=s.vocabulary.resources,
+                index=s.vocabulary.resources.index(rule.resource) if rule.resource in s.vocabulary.resources else 0,
+                key=f"resource_{idx}"
+            )
+        with col5:
+            picked = st.multiselect(
+                f"Where for Rule {idx}",
+                options=["outside", "inside"],
+                default=(["outside"] if rule.require.get("outside_company")
+                         else ["inside"] if rule.require.get("inside_company")
+                         else ["outside", "inside"]),
+                key=f"where_{idx}")
+            new_loc = picked[0] if len(picked) == 1 else "both"
+
+        # Store edits in session state
+        st.session_state.rule_edits[idx - 1] = {
+            "effect": new_effect,
+            "roles": new_roles,
+            "actions": [new_action],
+            "resource": new_resource,
+            "location": new_loc,
+        }
 
     # Generate probes for display - ensure at least 5 meaningful ones
     probes = list(generate_probes(s.vocabulary))
@@ -412,10 +468,9 @@ if st.session_state.mode == "drafting" and st.session_state.scenario:
     # If too few probes, expand vocabulary and regenerate
     if len(probes) < 5:
         extended_vocab = s.vocabulary.model_copy()
-        if 'inside_company' not in extended_vocab.attributes:
-            extended_vocab.attributes.append('inside_company')
-        if 'approved' not in extended_vocab.attributes:
-            extended_vocab.attributes.append('approved')
+        if 'outside_company' not in extended_vocab.attributes:
+            extended_vocab.attributes.append('outside_company')
+        # Add more test resources to get enough probes
         probes = list(generate_probes(extended_vocab))
 
     # Store anchors in session state
@@ -428,53 +483,58 @@ if st.session_state.mode == "drafting" and st.session_state.scenario:
         unsafe_allow_html=True,
     )
     st.markdown(
-        '<div class="card-heading"><span>Mark Test Requests as Anchor Probes</span>'
+        '<div class="card-heading"><span>Mark Test Requests</span>'
         '<span class="card-tag">Pick 3+</span></div>',
         unsafe_allow_html=True,
     )
-    st.markdown("Select at least 3 test requests. Must include at least one Allow and one Deny.")
+    st.markdown("Mark at least 3 test requests. Must include at least one Allow and one Deny.")
 
-    # Display probes as sentences with radio buttons
-    for req in probes[:10]:  # Show up to 10 probes
-        key = req.id
-        if key not in st.session_state.anchor_marks:
-            st.session_state.anchor_marks[key] = None
+    # Display probes as sentences with radio buttons (no IDs shown)
+    for r in probes:
+        r.attrs["inside_company"] = not r.attrs.get("outside_company", False)
+    for req_idx, req in enumerate(probes[:10]):  # Show up to 10 probes
+        if req_idx not in st.session_state.anchor_marks:
+            st.session_state.anchor_marks[req_idx] = None
 
         # Format the request as a plain English sentence (no JSON attrs)
         sentence = _request_sentence(req)
 
-        # Use radio for mutual exclusion
-        current_val = st.session_state.anchor_marks.get(key)
+        # Display the sentence as visible markdown above the radio buttons
+        st.markdown(f"- {sentence}")
+
+        # Use radio for mutual exclusion - unselected starts with index=None
+        current_val = st.session_state.anchor_marks.get(req_idx)
         val = st.radio(
-            f"{req.id}: {sentence}",
-            options=[None, "Allow", "Deny"],
-            index=[None, "Allow", "Deny"].index(current_val if current_val else None),
-            key=f"anchor_{key}",
-            label_visibility="collapsed"
+            f"Mark as",
+            options=["Allow", "Deny"],
+            index=None if current_val is None else (0 if current_val == "Allow" else 1),
+            key=f"anchor_{req_idx}",
+            horizontal=True,
         )
-        st.session_state.anchor_marks[key] = val
+        st.session_state.anchor_marks[req_idx] = val
 
     # Show ambiguities with plain English answers (from schema, no guessing)
     st.markdown(
         "---",
         unsafe_allow_html=True,
     )
-    st.subheader("Unclear Points to Resolve")
+    st.caption("Unclear points are asked after you approve.")
 
-    for amb in s.ambiguities:
-        v1, v2 = amb.possible_values
+    for amb in []:
+        st.markdown(f"**{amb.question}**")
+        col1, col2 = st.columns(2)
+        with col1:
+            if st.button(amb.answer_true, key=f"amb_true_{amb.ambiguity_id}"):
+                st.session_state.answers[amb.ambiguity_id] = True
+                st.session_state.questions.append(amb.ambiguity_id)
+                st.rerun()
+        with col2:
+            if st.button(amb.answer_false, key=f"amb_false_{amb.ambiguity_id}"):
+                st.session_state.answers[amb.ambiguity_id] = False
+                st.session_state.questions.append(amb.ambiguity_id)
+                st.rerun()
 
-        # Use the schema's answer_true/answer_false directly - no keyword guessing
-        desc1 = amb.answer_true if v1 else amb.answer_false
-        desc2 = amb.answer_true if v2 else amb.answer_false
-
-        st.markdown(f"""
-        **{amb.question}**
-        - 1) {desc1}
-        - 2) {desc2}
-        """)
-
-    # Count how many anchors are marked, with validation for At least one Allow and one Deny
+    # Count how many anchors are marked
     allow_count = sum(1 for v in st.session_state.anchor_marks.values() if v == "Allow")
     deny_count = sum(1 for v in st.session_state.anchor_marks.values() if v == "Deny")
     marked_count = allow_count + deny_count
@@ -487,24 +547,71 @@ if st.session_state.mode == "drafting" and st.session_state.scenario:
     elif deny_count == 0:
         validation_msg = f"Must mark at least one Deny. Currently: {allow_count} Allow marked."
 
-    if not validation_msg:
-        if st.button("Approve Draft and Continue"):
-            # Build anchors from marked requests
-            anchors = []
-            for req_id, mark in st.session_state.anchor_marks.items():
-                if mark in ("Allow", "Deny"):
-                    req = next((r for r in probes if r.id == req_id), None)
-                    if req:
-                        expected = "Allow" if mark == "Allow" else "Deny"
-                        anchors.append(Request(id=req_id, role=req.role, action=req.action,
-                                              resource=req.resource, attrs=req.attrs, expected=expected))
-
-            st.session_state.anchors = anchors
-            st.session_state.probes = probes
-            st.session_state.mode = "clarify"
-            st.rerun()
-    else:
+    if validation_msg:
         st.warning(validation_msg)
+    else:
+        # Check for disagreements between draft policy and user marks
+        from clarifyguard.schemas import Rule as SchemaRule
+
+        # Build policy from rule edits
+        rules = []
+        for idx, rule in enumerate(s.base_policy.rules):
+            edits = st.session_state.rule_edits.get(idx, {})
+            effect = edits.get("effect", rule.effect)
+            if effect == "Block":
+                effect = "deny"
+            else:
+                effect = "allow"
+            roles = edits.get("roles", rule.roles)
+            actions = edits.get("actions", rule.actions)
+            resource = edits.get("resource", rule.resource)
+            location = edits.get("location", "inside and outside")
+
+            require = {}
+            if location == "outside":
+                require = {"outside_company": True}
+            elif location == "inside":
+                require = {"inside_company": True}
+
+            rules.append(SchemaRule(
+                id=rule.id,
+                effect=effect,
+                roles=roles,
+                actions=actions,
+                resource=resource,
+                require=require,
+                enabled=True,
+            ))
+        draft_policy = Policy(rules=rules)
+
+        # Find disagreements
+        anchors = []
+        disagreements = []
+        for req_idx, mark in st.session_state.anchor_marks.items():
+            req = probes[req_idx]
+            if mark is None:
+                continue
+            expected = "Allow" if mark == "Allow" else "Deny"
+            anchors.append(Request(
+                id=req.id, role=req.role, action=req.action,
+                resource=req.resource, attrs=req.attrs, expected=expected
+            ))
+            result = evaluate(draft_policy, req)
+            if result != expected:
+                disagreements.append((req, mark, result))
+
+        if disagreements:
+            st.warning("The draft policy disagrees with your marks on:")
+            for req, mark, result in disagreements:
+                st.markdown(f"- **{mark}** {_request_sentence(req)} — draft says **{result}**")
+            st.markdown("Please fix the rules above or change your marks before continuing.")
+        else:
+            if st.button("Approve Draft and Continue"):
+                st.session_state.policy = draft_policy
+                st.session_state.anchors = anchors
+                st.session_state.probes = probes
+                st.session_state.mode = "clarify"
+                st.rerun()
 
 # ============================================================================
 # Phase 2: Clarification Flow
@@ -529,14 +636,9 @@ if st.session_state.mode == "clarify" and st.session_state.scenario:
     else:
         for idx, rule in enumerate(policy.rules, 1):
             cls = "policy-row policy-row-deny" if rule.effect == "deny" else "policy-row"
-            action = rule.effect.upper()
-            files = ", ".join(rule.actions)
-            resource = rule.resource
-            roles = ", ".join(rule.roles)
-            attrs = f" ({', '.join(f'{k}={v}' for k, v in rule.require.items())})" if rule.require else ""
+            sentence = _rule_sentence(rule)
             st.markdown(
-                f'<div class="{cls}"><span class="policy-index">[{idx}]</span> '
-                f'{action} {files} on {resource} (roles: {roles}){attrs}</div>',
+                f'<div class="{cls}"><span class="policy-index">[{idx}]</span> {sentence}</div>',
                 unsafe_allow_html=True,
             )
 
@@ -544,7 +646,8 @@ if st.session_state.mode == "clarify" and st.session_state.scenario:
     errors = check_policy(policy, anchors)
 
     # Rank ambiguities
-    ranked, unverified = rank(s, policy, s.ambiguities, st.session_state.probes, anchors)
+    pending = [a for a in s.ambiguities if a.ambiguity_id not in st.session_state.questions]
+    ranked, unverified = rank(s, policy, pending, st.session_state.probes, anchors)
 
     # Show ranking with scores
     st.markdown(
@@ -558,14 +661,14 @@ if st.session_state.mode == "clarify" and st.session_state.scenario:
     else:
         st.markdown("**Ranked by impact on policy decisions:**")
         for i, r in enumerate(ranked):
-            score_val = f"{r.score:.2f}" if r.score is not None else "N/A"
+            score_val = f"{r.score:.2f}" if r.score is not None else "not scored"
             st.markdown(f"{i+1}. {r.amb.question} — Score: {score_val}")
 
     # Show unverified ambiguities
     if unverified:
-        st.warning(f"Unverified ambiguities (cannot score): {len(unverified)}")
+        st.warning(f"Unverified ambiguities: {len(unverified)}")
         for r in unverified:
-            st.markdown(f"- {r.amb.question}: {r.reason}")
+            st.markdown(f"- {r.amb.question} One of the answers would contradict your marks.")
 
     # Ask question if we have ones left (up to 5 questions)
     need_review = False
@@ -574,7 +677,7 @@ if st.session_state.mode == "clarify" and st.session_state.scenario:
     if ranked and questions_answered < 5:
         top = ranked[0]
         if top.score == 0:
-            st.success("Top ambiguity has score 0 - no further changes needed.")
+            st.success("Top ambiguity has no impact — no further changes needed.")
             need_review = bool(errors or unverified)
         else:
             amb = top.amb
@@ -590,14 +693,14 @@ if st.session_state.mode == "clarify" and st.session_state.scenario:
 
             col1, col2 = st.columns(2)
             with col1:
-                if st.button("Choice 1: Apply", type="secondary", key=f"choice1_{amb.ambiguity_id}"):
+                if st.button(amb.answer_true, type="secondary", key=f"choice1_{amb.ambiguity_id}"):
                     policy = set_field(policy, amb.policy_path, v1)
                     st.session_state.policy = policy
                     st.session_state.questions.append(amb.ambiguity_id)
                     st.session_state.answers.append(v1)
                     st.rerun()
             with col2:
-                if st.button("Choice 2: Apply", type="secondary", key=f"choice2_{amb.ambiguity_id}"):
+                if st.button(amb.answer_false, type="secondary", key=f"choice2_{amb.ambiguity_id}"):
                     policy = set_field(policy, amb.policy_path, v2)
                     st.session_state.policy = policy
                     st.session_state.questions.append(amb.ambiguity_id)
@@ -619,22 +722,22 @@ if st.session_state.mode == "clarify" and st.session_state.scenario:
     if errors or unverified or need_review:
         details = []
         if errors:
-            details.extend([f"Error: {e}" for e in errors])
+            details.append("The rules disagree with some of your marks")
         if unverified:
             details.append(f"Unverified ambiguities: {len(unverified)}")
         if need_review:
-            details.append("Unresolved ambiguities with positive impact remain")
+            details.append("Unresolved ambiguities with impact remain")
 
         details_text = "; ".join(details[:2]) if details else "Review needed"
         st.markdown(
-            f'<div class="stamp-card stamp-card-deny"><div class="rubber-stamp stamp-deny">Needs_Human_Review</div>'
+            f'<div class="stamp-card stamp-card-deny"><div class="rubber-stamp stamp-deny">Needs Review</div>'
             f'<div class="stamp-details">{details_text}</div></div>',
             unsafe_allow_html=True,
         )
-    elif questions_answered > 0:
+    else:
         st.markdown(
-            '<div class="stamp-card stamp-card-allow"><div class="rubber-stamp stamp-allow">VALIDATED</div>'
-            '<div class="stamp-details">Policy passes all anchor checks</div></div>',
+            f'<div class="stamp-card stamp-card-allow"><div class="rubber-stamp stamp-allow">Validated</div>'
+            f'<div class="stamp-details">Policy passes all checks</div></div>',
             unsafe_allow_html=True,
         )
 
@@ -649,42 +752,43 @@ if st.session_state.mode == "clarify" and st.session_state.policy:
             unsafe_allow_html=True,
         )
 
-        role = st.text_input("Role", value="student", key="checker_role_input")
-        action = st.text_input("Action", value="read", key="checker_action_input")
-        resource = st.text_input("Resource", value="document.pdf", key="checker_resource_input")
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            role = st.selectbox("Role", options=s.vocabulary.roles, key="checker_role_input")
+        with col2:
+            action = st.selectbox("Action", options=s.vocabulary.actions, key="checker_action_input")
+        with col3:
+            resource = st.selectbox("File", options=s.vocabulary.resources, key="checker_resource_input")
 
-        attrs_input = st.text_area(
-            "Attributes (JSON, e.g. {\"approved\": true})",
-            value="{}",
-            key="checker_attrs_input",
-            height=80
+        location = st.selectbox(
+            "Location",
+            options=["inside the company", "outside the company"],
+            key="checker_location_input",
         )
 
-        try:
-            attrs = json.loads(attrs_input)
-            test_req = Request(
-                id="test",
-                role=role,
-                action=action,
-                resource=resource,
-                attrs=attrs
-            )
-            result = evaluate(st.session_state.policy, test_req)
+        attrs = {"outside_company": location == "outside the company", "inside_company": location == "inside the company"}
 
-            if result == "Allow":
-                card_cls = "stamp-card stamp-card-allow"
-                stamp_cls = "rubber-stamp stamp-allow"
-            else:
-                card_cls = "stamp-card stamp-card-deny"
-                stamp_cls = "rubber-stamp stamp-deny"
+        test_req = Request(
+            id="test",
+            role=role,
+            action=action,
+            resource=resource,
+            attrs=attrs,
+        )
+        result = evaluate(st.session_state.policy, test_req)
 
-            st.markdown(
-                f'<div class="{card_cls}"><div class="{stamp_cls}">{result}</div>'
-                f'<div class="stamp-details">Checked: {role} / {action} / {resource} / {json.dumps(attrs)}</div></div>',
-                unsafe_allow_html=True,
-            )
-        except json.JSONDecodeError:
-            st.error("Invalid JSON in attributes")
+        if result == "Allow":
+            card_cls = "stamp-card stamp-card-allow"
+            stamp_cls = "rubber-stamp stamp-allow"
+        else:
+            card_cls = "stamp-card stamp-card-deny"
+            stamp_cls = "rubber-stamp stamp-deny"
+
+        st.markdown(
+            f'<div class="{card_cls}"><div class="{stamp_cls}">{result}</div>'
+            f'<div class="stamp-details">Checked: {role} / {action} / {resource} / {location}</div></div>',
+            unsafe_allow_html=True,
+        )
 
         # Reset button
         if st.button("Reset"):

@@ -1,0 +1,47 @@
+{
+  "requirement_id": "R999",
+  "domain": "file_sharing",
+  "original_text": "Do not allow sharing pdfs outside the company",
+  "vocabulary": {
+    "roles": ["employee", "contractor"],
+    "actions": ["share"],
+    "resources": ["pdf"],
+    "attributes": ["outside_company"]
+  },
+  "base_policy": {
+    "rules": [
+      {
+        "id": "rule_0",
+        "effect": "deny",
+        "roles": ["employee", "contractor"],
+        "actions": ["share"],
+        "resource": "pdf",
+        "require": {"outside_company": true},
+        "enabled": true
+      },
+      {
+        "id": "rule_1",
+        "effect": "allow",
+        "roles": ["employee", "contractor"],
+        "actions": ["share"],
+        "resource": "pdf",
+        "require": {},
+        "enabled": true
+      }
+    ]
+  },
+  "ambiguities": [
+    {
+      "ambiguity_id": "A1",
+      "field": "rule_0.require.outside_company",
+      "policy_path": "$.rules[0].require.outside_company",
+      "possible_values": [true, false],
+      "question": "Should this rule apply when outside the company?",
+      "answer_true": "Yes, the rule applies when outside the company",
+      "answer_false": "No, the rule applies everywhere (inside and outside)"
+    }
+  ],
+  "answers": {},
+  "generic_answers": [],
+  "reviewed": true
+}
