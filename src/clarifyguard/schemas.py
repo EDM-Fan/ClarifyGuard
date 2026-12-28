@@ -55,6 +55,7 @@ class Scenario(Strict):
     vocabulary: Vocabulary
     base_policy: Policy
     ambiguities: list[Ambiguity]
+    unsupported_reason: str | None = None  # why sentence can't be represented in rule format
     answers: dict[str, bool] = {}       # scripted answers by ambiguity_id
     generic_answers: list[str] = []     # scripted replies for B2
     reviewed: bool = False              # set true only after human review

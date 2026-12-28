@@ -16,65 +16,103 @@ class DraftField(BaseModel):
     action: str = Field(description="the action being controlled")
     file: str = Field(description="the resource being shared")
     block_or_allow: Literal["allow", "deny"] = Field(description="allow or deny")
-    location: Literal["inside", "outside", "any"] = Field(
-        description="where the rule applies")
+    conditions: dict[str, bool] = Field(
+        default_factory=dict,
+        description="condition_name -> True if the rule applies when condition is met"
+    )
+    # location field is derived from conditions if present, else 'any'
 
 
-class DraftFields(BaseModel):
-    """Wrapper for the list of draft fields sent to the LLM."""
+class DraftAmbiguity(BaseModel):
+    """One unclear point suggested by the LLM; validated by code before use."""
+    field: str = Field(description="short name for the ambiguity, matches a condition name")
+    policy_path: str = Field(description="$.rules[i].enabled or $.rules[i].require.<condition>")
+    question: str = Field(description="plain English question about what is unclear")
+    answer_true: str = Field(description="plain English meaning of value=True")
+    answer_false: str = Field(description="plain English meaning of value=False")
+
+
+class DraftScenario(BaseModel):
+    """Wrapper for draft fields and ambiguities from the LLM."""
     fields: List[DraftField]
+    ambiguities: List[DraftAmbiguity]
+    unsupported_reason: str | None = Field(None, description="Why sentence cannot be represented")
 
 
 def draft(rid: str, domain: str, text: str) -> Scenario:
     """Generate a draft scenario from a natural language requirement.
 
-    The LLM returns structured fields (DraftField); rules are built deterministically
-    in Python to guarantee correct effect/require logic (no inverted deny/allow).
+    The LLM returns structured fields plus ambiguous points. Rules are built
+    deterministically in Python. Each ambiguity is validated: set_field must
+    change exactly one field, otherwise the ambiguity is dropped.
+
+    If the sentence cannot be represented in the rule format, sets unsupported_reason.
     """
+    # Import here to avoid circular imports
+    from .clarify import set_field
+    from .impact import generate_probes
+    from .evaluator import evaluate
+
     s = chat_json(
         f"requirement_id={rid}, domain={domain}\nRequirement: {text}\n"
-        "Return a JSON array of structured draft fields, one object per rule.\n"
-        "Each object must have exactly these keys:\n"
-        "  who: list of roles (strings), e.g. [\"employee\"] or [\"employee\", \"contractor\"]\n"
-        "  action: the action being controlled, e.g. \"share\" or \"download\"\n"
-        "  file: the resource being shared, e.g. \"pdf\" or \"docx\"\n"
-        "  block_or_allow: \"allow\" or \"deny\"\n"
-        "  location: \"inside\" | \"outside\" | \"any\" — where the control applies\n"
-        "For example, \"Do not allow sharing pdfs outside the company\" produces:\n"
-        "[{\"who\": [\"employee\", \"contractor\"], \"action\": \"share\", \"file\": \"pdf\", "
-        "\"block_or_allow\": \"deny\", \"location\": \"outside\"},"
-        " {\"who\": [\"employee\", \"contractor\"], \"action\": \"share\", \"file\": \"pdf\", "
-        "\"block_or_allow\": \"allow\", \"location\": \"any\"}]\n"
-        "Note: With default deny semantics, an allow rule with location='any' means "
-        "everyone can do it. A deny rule with location='outside' means deny when "
-        "outside_company=true (block outside). Use 'outside_company' attribute "
-        "for outside controls.\n"
-        "Return only the JSON array.",
-        DraftFields)
+        "Return a JSON object with keys 'fields' and 'ambiguities'.\n"
+        "fields: array of draft field objects, one per rule.\n"
+        "  Each field has: who (list of roles), action, file, block_or_allow ('allow'|'deny'),\n"
+        "  conditions (dict mapping condition_name to True if rule applies when condition holds).\n"
+        "  Examples of conditions: approval (need approval?), time (only at certain hours?),\n"
+        "  location (inside vs outside?), confidentiality (sensitive data?), etc.\n"
+        "ambiguities: array of ambiguous point objects.\n"
+        "  Each has: field (condition name), policy_path ('$.rules[i].enabled' or '$.rules[i].require.<condition>'),\n"
+        "  question (plain English), answer_true, answer_false.\n"
+        "unsupported_reason: if the requirement can't be modeled, describe why (null if representable).\n"
+        "Examples (NOT from the test sentences):\n"
+        "Example 1: 'Do not allow sharing resumes outside business hours.'\n"
+        "  conditions: {'time': True} means only applies during business hours.\n"
+        "Example 2: 'Do not allow sharing confidential documents without approval.'\n"
+        "  conditions: {'approval': False} means require approval (deny if not approved).\n"
+        "Return only the JSON object.",
+        DraftScenario)
+
+    # Check if sentence is unsupported
+    if s.unsupported_reason:
+        # Return a minimal scenario with no rules, just the unsupported flag
+        vocabulary = Vocabulary(
+            roles=["employee"],
+            actions=["share"],
+            resources=["file"],
+            attributes=[],
+        )
+        return Scenario(
+            requirement_id=rid,
+            domain=domain,
+            original_text=text,
+            vocabulary=vocabulary,
+            base_policy=Policy(rules=[]),
+            ambiguities=[],
+            unsupported_reason=s.unsupported_reason,
+            reviewed=False,
+            answers={},
+        )
+
     fields = s.fields
 
-    # Build vocabulary from structured fields
+    # Build vocabulary from structured fields - collect ALL conditions from all fields
     all_roles = sorted({r for f in fields for r in f.who})
     all_actions = sorted({f.action for f in fields})
     all_resources = sorted({f.file for f in fields})
+    all_conditions = sorted({c for f in fields for c in f.conditions.keys()})
 
-    # Use only outside_company attribute (not inside_company)
     vocabulary = Vocabulary(
         roles=all_roles or ["employee"],
         actions=all_actions or ["share"],
-        resources=all_resources or ["pdf"],
-        attributes=["outside_company"],
+        resources=all_resources or ["file"],
+        attributes=all_conditions,  # Dynamic attributes from the sentence
     )
 
     # Build Policy rules deterministically from structured fields
     rules = []
     for i, f in enumerate(fields):
-        require = {}
-        if f.location == "outside":
-            # Use outside_company: deny applies when outside_company=True
-            require = {"outside_company": True}
-        # location="inside" means require={} (applies everywhere by default; deny overrides)
-        # location="any" means require={} (applies everywhere)
+        require = dict(f.conditions) if f.conditions else {}
         rules.append(Rule(
             id=f"rule_{i}",
             effect=f.block_or_allow,
@@ -84,81 +122,66 @@ def draft(rid: str, domain: str, text: str) -> Scenario:
             require=require,
             enabled=True,
         ))
-    # A conditional block needs a matching allow, or everything is denied
+    # Ensure we have matching allow rules for deny rules on the same resource/action
     for r in list(rules):
-        if r.effect == "deny" and r.require and not any(
-                a.effect == "allow" and a.resource == r.resource and a.actions == r.actions
-                for a in rules):
-            rules.append(Rule(id=f"rule_{len(rules)}", effect="allow", roles=r.roles,
-                              actions=r.actions, resource=r.resource, require={}, enabled=True))
+        if r.effect == "deny" and r.require:
+            # Check if there's an allow rule for the same resource and action
+            if not any(a.effect == "allow" and a.resource == r.resource and a.actions == r.actions
+                       for a in rules):
+                rules.append(Rule(id=f"rule_{len(rules)}", effect="allow", roles=r.roles,
+                                  actions=r.actions, resource=r.resource, require={}, enabled=True))
+
     base_policy = Policy(rules=rules)
 
-    # Build ambiguities based on what the requirement leaves unclear.
-    # All policy_paths must be supported by set_field: $.rules[i].enabled
-    # or $.rules[i].require.<attribute>.
-    ambiguities = []
+    # Generate probe requests - build from the sentence's own vocabulary
+    probes = list(generate_probes(vocabulary))
+
+    # Validate ambiguities: each policy_path must change exactly one field via set_field,
+    # AND must change the policy in a way that affects probe evaluations.
+    # Drop ambiguities whose path doesn't exist, doesn't change policy, or has no impact on any probe.
+    validated_ambiguities = []
     amb_idx = 1
-
-    # Role ambiguities: if multiple roles, ask whether each should be included
-    # (policy_path stays $.rules[0].enabled since roles can't be changed via set_field;
-    #  instead we ask whether each role group should be included in the ruleset)
-    if len(all_roles) > 1:
-        ambiguities.append(Ambiguity(
+    for da in s.ambiguities:
+        try:
+            p1 = set_field(base_policy, da.policy_path, True)
+            p2 = set_field(base_policy, da.policy_path, False)
+        except (ValueError, IndexError):
+            continue  # path not supported by set_field — drop this ambiguity
+        # Check that True vs False actually differ
+        if p1.model_dump() == p2.model_dump():
+            continue  # no change — drop this ambiguity
+        # Check that the ambiguity affects at least one probe (different results on Try vs No)
+        affects_probe = False
+        for probe in probes:
+            result1 = evaluate(base_policy, probe)
+            result2 = evaluate(p1, probe)
+            result3 = evaluate(p2, probe)
+            if result2 != result3:
+                affects_probe = True
+                break
+        if not affects_probe:
+            continue  # no impact on any probe — drop this ambiguity
+        validated_ambiguities.append(Ambiguity(
             ambiguity_id=f"A{amb_idx}",
-            field="rule_0.enabled",
-            policy_path="$.rules[0].enabled",
+            field=da.field,
+            policy_path=da.policy_path,
             possible_values=[True, False],
-            question=f"Should the rules apply to all listed roles ({', '.join(all_roles)}), or only some?",
-            answer_true="Yes, apply to all listed roles",
-            answer_false="No, restrict to fewer roles",
+            question=da.question,
+            answer_true=da.answer_true,
+            answer_false=da.answer_false,
         ))
         amb_idx += 1
 
-    # Location ambiguity: outside vs anywhere
-    has_outside = any("outside_company" in r.require for r in base_policy.rules)
-    if has_outside:
-        ambiguities.append(Ambiguity(
-            ambiguity_id=f"A{amb_idx}",
-            field="rule_0.require.outside_company",
-            policy_path="$.rules[0].require.outside_company",
-            possible_values=[True, False],
-            question="Should this rule apply when outside the company?",
-            answer_true="Yes, the rule applies when outside the company",
-            answer_false="No, the rule applies everywhere (inside and outside)",
-        ))
-        amb_idx += 1
-
-    ambiguities = [q for q in ambiguities if ".require." in q.policy_path]
-    # Outside-company block: ask whether contractors are included
-    blocks = [r for r in rules if r.effect == "deny" and "outside_company" in r.require]
-    if blocks and "contractor" not in text.lower():
-        first = blocks[0]
-        if "contractor" not in vocabulary.roles:
-            vocabulary.roles.append("contractor")
-        rules = [r for r in rules if not (r.effect == "deny" and r.roles == ["contractor"])]
-        for r in rules:
-            if r.effect == "allow" and "contractor" not in r.roles:
-                r.roles = r.roles + ["contractor"]
-            if r.effect == "deny":
-                r.roles = [x for x in r.roles if x != "contractor"]
-        rules.append(Rule(id="contractor_block", effect="deny", roles=["contractor"],
-                          actions=first.actions, resource=first.resource,
-                          require=dict(first.require), enabled=True))
-        base_policy = Policy(rules=rules)
-        ambiguities = [Ambiguity(
-            ambiguity_id="contractors", field="contractors",
-            policy_path="$.rules[%d].enabled" % (len(rules) - 1),
-            possible_values=[True, False],
-            question="Does this block also apply to contractors?",
-            answer_true="Yes, block contractors too",
-            answer_false="No, contractors may share outside")]
     scenario = Scenario(
         requirement_id=rid,
         domain=domain,
         original_text=text,
         vocabulary=vocabulary,
         base_policy=base_policy,
-        ambiguities=ambiguities,
+        ambiguities=validated_ambiguities,
+        unsupported_reason=None,
+        reviewed=False,
+        answers={},
     )
     scenario.reviewed = False
     scenario.answers = {}

@@ -25,38 +25,45 @@ def _image_data_uri(path: Path, mime: str) -> str:
 
 
 def _request_sentence(req: Request) -> str:
-    """Format a request as a plain English sentence."""
-    outside = req.attrs.get("outside_company", False)
-    if outside:
-        location = "outside the company"
-    else:
-        location = "inside the company"
-    return f"{req.role} wants to {req.action} {req.resource} {location}"
+    """Format a request as a plain English sentence using dynamic conditions."""
+    parts = [f"{req.role} wants to {req.action} {req.resource}"]
+    # Build condition text from attrs
+    conds = []
+    for attr, val in req.attrs.items():
+        if val:
+            conds.append(attr)
+    if conds:
+        cond_text = " when " + ", ".join(conds)
+        parts.append(cond_text)
+        if "outside_company" in req.attrs and req.attrs.get("outside_company"):
+            parts[-1] = " outside the company"
+    return "".join(parts)
 
 
 def _rule_sentence(rule) -> str:
-    """Convert a rule to a plain English sentence."""
+    """Convert a rule to a plain English sentence with dynamic conditions."""
     effect = "Block" if rule.effect == "deny" else "Allow"
     roles_str = ", ".join(rule.roles) if "*" not in rule.roles else "everyone"
     actions_str = ", ".join(rule.actions)
     resource = rule.resource
 
+    # Build condition text from require dict
     if rule.require:
-        if "outside_company" in rule.require:
-            if rule.require["outside_company"]:
-                location = "outside the company"
+        conds = []
+        for attr, val in rule.require.items():
+            if attr == "outside_company":
+                if val:
+                    conds.append("outside the company")
             else:
-                location = "inside the company"
+                conds.append(attr)
+        if conds:
+            cond_text = " when " + " and ".join(conds)
         else:
-            location = "inside and outside"
+            cond_text = ""
     else:
-        location = "inside and outside"
+        cond_text = ""
 
-    if rule.require.get("inside_company"):
-        location = "inside the company"
-    elif not rule.require:
-        location = "both inside and outside the company"
-    return f"{effect} {actions_str} on {resource} by {roles_str} {location}"
+    return f"{effect} {actions_str} on {resource} by {roles_str}{cond_text}"
 
 
 LOGO_URI = _image_data_uri(LOGO_PATH, "image/webp") if LOGO_PATH.exists() else ""
@@ -70,7 +77,7 @@ show_title_card()
 
 # Session state initialization
 defaults = {
-    "mode": "input",  # input, drafting, clarify, done
+    "mode": "input",  # input, drafting, clarify, done, unsupported
     "scenario": None,
     "probes": [],
     "anchors": [],
@@ -79,6 +86,7 @@ defaults = {
     "answers": [],
     "error": None,
     "draft_error": None,
+    "unsupported_reason": None,
     "anchor_marks": {},  # req_index -> "Allow" or "Deny"
     "rule_edits": {},    # rule_index -> {effect, roles, actions, resource, location}
 }
@@ -357,14 +365,19 @@ if st.session_state.mode == "input":
     requirement = st.text_area(
         "Requirement (plain English)",
         height=120,
-        placeholder="Example: Do not allow sharing PDFs outside the company without approval.",
+        placeholder="Example: Only managers can delete files.",
     )
 
     if st.button("Draft with Ollama", type="primary") and requirement.strip():
         from clarifyguard.extract import draft
         try:
             with st.spinner("Drafting policy with Ollama..."):
-                s = draft("R999", domain or "file_sharing", requirement)
+                s = draft("R001", domain or "file_sharing", requirement)
+            # Check if scenario is unsupported
+            if s.unsupported_reason:
+                st.session_state.unsupported_reason = s.unsupported_reason
+                st.session_state.mode = "unsupported"
+                st.rerun()
             st.session_state.scenario = s
             st.session_state.probes = []  # Will be generated later
             st.session_state.anchors = []  # User will mark these
@@ -382,6 +395,24 @@ if st.session_state.mode == "input":
     if st.session_state.draft_error:
         st.error(st.session_state.draft_error)
         st.button("Retry", type="secondary")
+
+# ============================================================================
+# Phase 0: Unsupported Requirement Screen
+# ============================================================================
+if st.session_state.mode == "unsupported":
+    st.markdown(
+        '<div class="card-heading"><span>⚠️ Unsupported Requirement</span>'
+        '<span class="card-tag">Cannot Represent</span></div>',
+        unsafe_allow_html=True,
+    )
+    st.warning(f"This requirement cannot be represented in the rule format: {st.session_state.unsupported_reason}")
+    st.info("Try rephrasing with conditions that can be checked (approval, location, time, etc.)")
+    st.markdown(f"**Original text:** {st.session_state.scenario.original_text if st.session_state.scenario else 'N/A'}")
+    # Reset button
+    if st.button("Reset"):
+        for key in list(st.session_state.keys()):
+            del st.session_state[key]
+        st.rerun()
 
 # ============================================================================
 # Phase 1b: Anchor Marking Screen (after draft approval)
@@ -444,14 +475,23 @@ if st.session_state.mode == "drafting" and st.session_state.scenario:
                 key=f"resource_{idx}"
             )
         with col5:
-            picked = st.multiselect(
-                f"Where for Rule {idx}",
-                options=["outside", "inside"],
-                default=(["outside"] if rule.require.get("outside_company")
-                         else ["inside"] if rule.require.get("inside_company")
-                         else ["outside", "inside"]),
-                key=f"where_{idx}")
-            new_loc = picked[0] if len(picked) == 1 else "both"
+            # Show location dropdown only for outside/inside conditions
+            # For other conditions (approval, time, etc.), show a text description instead
+            other_conditions = {k: v for k, v in rule.require.items()
+                              if k != "outside_company"}
+            if other_conditions:
+                # Show the conditions as text (not editable via this dropdown)
+                cond_text = ", ".join(f"{k}={v}" for k, v in other_conditions.items())
+                st.caption(f"Other conditions: {cond_text}")
+                new_loc = "inside and outside"  # Don't change these
+            else:
+                picked = st.multiselect(
+                    f"Where for Rule {idx}",
+                    options=["outside", "inside"],
+                    default=(["outside"] if rule.require.get("outside_company")
+                             else ["outside", "inside"]),
+                    key=f"where_{idx}")
+                new_loc = picked[0] if len(picked) == 1 else "both"
 
         # Store edits in session state
         st.session_state.rule_edits[idx - 1] = {
@@ -460,18 +500,48 @@ if st.session_state.mode == "drafting" and st.session_state.scenario:
             "actions": [new_action],
             "resource": new_resource,
             "location": new_loc,
+            "original_require": dict(rule.require) if rule.require else {},
+            "original_locations": rule.require.copy() if rule.require else {},
         }
 
     # Generate probes for display - ensure at least 5 meaningful ones
+    # Build probes from the sentence's own vocabulary (dynamic conditions)
     probes = list(generate_probes(s.vocabulary))
 
-    # If too few probes, expand vocabulary and regenerate
-    if len(probes) < 5:
-        extended_vocab = s.vocabulary.model_copy()
-        if 'outside_company' not in extended_vocab.attributes:
-            extended_vocab.attributes.append('outside_company')
-        # Add more test resources to get enough probes
-        probes = list(generate_probes(extended_vocab))
+    # Add extra test vocabulary entries NOT covered by any rule, so probes
+    # include cases outside any rule (another role/action/file). This lets
+    # users test "only managers" or "interns cannot" type rules.
+    # Build extra vocabulary from the sentence's own domain - add common
+    # role/action/resource variations that the sentence's vocabulary might not include.
+    all_rule_roles = {r for rule in s.base_policy.rules for r in rule.roles}
+    all_rule_actions = {a for rule in s.base_policy.rules for a in rule.actions}
+    all_rule_resources = {r.resource for r in s.base_policy.rules}
+
+    if len(probes) < 10:
+        extra_vocab = s.vocabulary.model_copy()
+        # Add generic role/action/resource variations based on the sentence's domain
+        # These are added only if not already in the vocabulary
+        # The actual extras depend on the sentence - we add common variations
+        extra_roles = ["guest", "visitor", "intern"]
+        extra_actions = ["delete", "upload"]
+        extra_resources = ["txt", "csv"]
+
+        for extra_role in extra_roles:
+            if extra_role not in all_rule_roles and extra_role not in extra_vocab.roles:
+                extra_vocab.roles.append(extra_role)
+        for extra_action in extra_actions:
+            if extra_action not in all_rule_actions and extra_action not in extra_vocab.actions:
+                extra_vocab.actions.append(extra_action)
+        for extra_resource in extra_resources:
+            if extra_resource not in all_rule_resources and extra_resource not in extra_vocab.resources:
+                extra_vocab.resources.append(extra_resource)
+        probes = list(generate_probes(extra_vocab))
+
+    # Store probes in session state so clarification phase can use them
+    st.session_state.probes = probes
+
+    # Store probes in session state so clarification phase can use them
+    st.session_state.probes = probes
 
     # Store anchors in session state
     if "anchor_marks" not in st.session_state:
@@ -490,8 +560,6 @@ if st.session_state.mode == "drafting" and st.session_state.scenario:
     st.markdown("Mark at least 3 test requests. Must include at least one Allow and one Deny.")
 
     # Display probes as sentences with radio buttons (no IDs shown)
-    for r in probes:
-        r.attrs["inside_company"] = not r.attrs.get("outside_company", False)
     for req_idx, req in enumerate(probes[:10]):  # Show up to 10 probes
         if req_idx not in st.session_state.anchor_marks:
             st.session_state.anchor_marks[req_idx] = None
@@ -567,11 +635,21 @@ if st.session_state.mode == "drafting" and st.session_state.scenario:
             resource = edits.get("resource", rule.resource)
             location = edits.get("location", "inside and outside")
 
-            require = {}
-            if location == "outside":
-                require = {"outside_company": True}
-            elif location == "inside":
-                require = {"inside_company": True}
+            # Preserve the original require dict - don't reconstruct it
+            # This handles dynamic conditions (approval, time, etc.)
+            require = dict(rule.require) if rule.require else {}
+
+            # If the user changed location via the dropdown, update require accordingly
+            # But only for the simple outside/inside case; preserve other conditions
+            if location == "outside" and "outside_company" not in rule.require:
+                # Original rule didn't have outside_company, but user selected outside
+                # This shouldn't happen normally - preserve original
+                require = dict(rule.require)
+            elif location == "outside" and rule.require.get("outside_company") == False:
+                # Original rule was explicitly inside (not outside), user wants outside
+                # Update to outside_company=True but keep other conditions
+                require = dict(rule.require)
+                require["outside_company"] = True
 
             rules.append(SchemaRule(
                 id=rule.id,
@@ -745,6 +823,21 @@ if st.session_state.mode == "clarify" and st.session_state.scenario:
 # Phase 3: Access Checker
 # ============================================================================
 if st.session_state.mode == "clarify" and st.session_state.policy:
+    # Check if scenario is unsupported
+    if s.unsupported_reason:
+        st.markdown(
+            '<div class="card-heading"><span>Access Checker</span>'
+            '<span class="card-tag">Unsupported</span></div>',
+            unsafe_allow_html=True,
+        )
+        st.warning(f"This requirement cannot be represented in the rule format: {s.unsupported_reason}")
+        # Reset button
+        if st.button("Reset"):
+            for key in list(st.session_state.keys()):
+                del st.session_state[key]
+            st.rerun()
+        st.stop()
+
     if not (errors or unverified or need_review) or questions_answered == 0:
         st.markdown(
             '<div class="card-heading"><span>Access Checker</span>'
@@ -760,13 +853,32 @@ if st.session_state.mode == "clarify" and st.session_state.policy:
         with col3:
             resource = st.selectbox("File", options=s.vocabulary.resources, key="checker_resource_input")
 
-        location = st.selectbox(
-            "Location",
-            options=["inside the company", "outside the company"],
-            key="checker_location_input",
-        )
+        # Build condition widgets based on vocabulary attributes
+        condition_widgets = {}
+        if s.vocabulary.attributes:
+            for attr in s.vocabulary.attributes:
+                key = f"checker_{attr}_input"
+                if attr == "outside_company":
+                    condition_widgets[attr] = st.selectbox(
+                        "Location",
+                        options=["inside the company", "outside the company"],
+                        key=key,
+                    )
+                else:
+                    condition_widgets[attr] = st.radio(
+                        f"{attr}?",
+                        options=[True, False],
+                        key=key,
+                        horizontal=True,
+                    )
 
-        attrs = {"outside_company": location == "outside the company", "inside_company": location == "inside the company"}
+        # Build attrs dict from condition widgets
+        attrs = {}
+        for attr, val in condition_widgets.items():
+            if attr == "outside_company":
+                attrs["outside_company"] = val == "outside the company"
+            else:
+                attrs[attr] = val
 
         test_req = Request(
             id="test",
@@ -784,9 +896,10 @@ if st.session_state.mode == "clarify" and st.session_state.policy:
             card_cls = "stamp-card stamp-card-deny"
             stamp_cls = "rubber-stamp stamp-deny"
 
+        cond_text = " / ".join(f"{k}={v}" for k, v in attrs.items()) if attrs else "no conditions"
         st.markdown(
             f'<div class="{card_cls}"><div class="{stamp_cls}">{result}</div>'
-            f'<div class="stamp-details">Checked: {role} / {action} / {resource} / {location}</div></div>',
+            f'<div class="stamp-details">Checked: {role} / {action} / {resource} / {cond_text}</div></div>',
             unsafe_allow_html=True,
         )
 
