@@ -7,13 +7,23 @@ disagreement blocking, stamps.
 """
 
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 from streamlit.testing.v1 import AppTest
 
 APP_PATH = str(Path(__file__).resolve().parent.parent / "app.py")
 RUN_TIMEOUT = 60
+
+
+@pytest.fixture(autouse=True)
+def _forbid_unmocked_model_calls(monkeypatch):
+    """Any unmocked model call during a test should fail loudly."""
+    def _fail(*args, **kwargs):
+        raise AssertionError("Unexpected unmocked LLM call in test")
+
+    monkeypatch.setattr("clarifyguard.extract.chat_json", _fail)
+    monkeypatch.setattr("clarifyguard.llm_client.chat_json", _fail)
 
 
 def _mock_fields(unsupported_reason=None):
@@ -52,9 +62,12 @@ def _mock_unsupported():
     return MagicMock(fields=[], ambiguities=[], unsupported_reason="Cannot represent: requires time-based conditions")
 
 
-def _run_app(mock_return=None):
-    with patch("clarifyguard.extract.chat_json", return_value=mock_return or _mock_fields()):
-        return AppTest.from_file(APP_PATH).run(timeout=RUN_TIMEOUT)
+def _run_app(monkeypatch, mock_return=None):
+    """Keep the model mock active for the entire test, including button reruns."""
+    result = mock_return or _mock_fields()
+    monkeypatch.setattr("clarifyguard.extract.chat_json", lambda *a, **k: result)
+    monkeypatch.setattr("clarifyguard.llm_client.chat_json", lambda *a, **k: result)
+    return AppTest.from_file(APP_PATH).run(timeout=RUN_TIMEOUT)
 
 
 def _widget_by_label(widgets, label):
@@ -93,8 +106,8 @@ def _mark_probes_by_policy(at):
     return at.run(timeout=RUN_TIMEOUT)
 
 
-def test_input_screen_renders_and_drafts():
-    at = _run_app()
+def test_input_screen_renders_and_drafts(monkeypatch):
+    at = _run_app(monkeypatch)
 
     domain_in = [w for w in at.text_input if getattr(w, "label", None) == "Domain"][0]
     assert domain_in.value == "file_sharing"
@@ -108,8 +121,8 @@ def test_input_screen_renders_and_drafts():
     assert "share" in joined.lower() or "Block" in joined or "Allow" in joined
 
 
-def test_drafting_screen_shows_sentences_and_radios():
-    at = _run_app()
+def test_drafting_screen_shows_sentences_and_radios(monkeypatch):
+    at = _run_app(monkeypatch)
 
     req = _widget_by_label(at.text_area, "Requirement (plain English)")
     req.input("Do not allow sharing pdfs outside the company")
@@ -121,9 +134,15 @@ def test_drafting_screen_shows_sentences_and_radios():
     radios = [r for r in at.radio if getattr(r, "label", None) == "Mark as"]
     assert len(radios) >= 3
 
+    # The condition from the sentence is shown as an editable field.
+    assert any(
+        getattr(m, "label", None) == "Conditions for Rule 1"
+        for m in at.multiselect
+    )
 
-def test_anchor_validation_blocks_without_allow_and_deny():
-    at = _run_app()
+
+def test_anchor_validation_blocks_without_allow_and_deny(monkeypatch):
+    at = _run_app(monkeypatch)
 
     req = _widget_by_label(at.text_area, "Requirement (plain English)")
     req.input("Do not allow sharing pdfs outside the company")
@@ -139,8 +158,8 @@ def test_anchor_validation_blocks_without_allow_and_deny():
     assert warning_text, "Expected a validation warning when only Allow marked"
 
 
-def test_disagreement_blocks_approval():
-    at = _run_app()
+def test_disagreement_blocks_approval(monkeypatch):
+    at = _run_app(monkeypatch)
 
     req = _widget_by_label(at.text_area, "Requirement (plain English)")
     req.input("Do not allow sharing pdfs outside the company")
@@ -156,8 +175,8 @@ def test_disagreement_blocks_approval():
                    for b in at.button)
 
 
-def test_clarify_screen_renders():
-    at = _run_app()
+def test_clarify_screen_renders(monkeypatch):
+    at = _run_app(monkeypatch)
 
     req = _widget_by_label(at.text_area, "Requirement (plain English)")
     req.input("Do not allow sharing pdfs outside the company")
@@ -175,8 +194,8 @@ def test_clarify_screen_renders():
     assert "Current Policy" in joined or "Rank Ambiguities" in joined
 
 
-def test_access_checker_uses_dropdowns():
-    at = _run_app()
+def test_access_checker_uses_dropdowns(monkeypatch):
+    at = _run_app(monkeypatch)
 
     req = _widget_by_label(at.text_area, "Requirement (plain English)")
     req.input("Do not allow sharing pdfs outside the company")
@@ -194,8 +213,8 @@ def test_access_checker_uses_dropdowns():
     assert _widget_by_label(at.selectbox, "File") is not None
 
 
-def test_no_code_text_on_screen():
-    at = _run_app()
+def test_no_code_text_on_screen(monkeypatch):
+    at = _run_app(monkeypatch)
 
     req = _widget_by_label(at.text_area, "Requirement (plain English)")
     req.input("Do not allow sharing pdfs outside the company")
@@ -216,23 +235,24 @@ def test_no_code_text_on_screen():
     assert "True" not in joined and "False" not in joined
 
 
-def test_unsupported_requirement_shows_message():
-    """Test that unsupported requirements are shown to the user."""
-    at = _run_app(_mock_unsupported())
+def test_unsupported_requirement_shows_message(monkeypatch):
+    """Test that unsupported requirements show reason and original text."""
+    reason = "Cannot represent: requires time-based conditions"
+    at = _run_app(monkeypatch, _mock_unsupported())
 
     req = _widget_by_label(at.text_area, "Requirement (plain English)")
     req.input("This requirement cannot be represented")
     at = _click_draft(at)
 
-    # Check for unsupported message
     joined = "\n".join(getattr(t, "value", str(t)) for t in at.markdown)
-    # The unsupported screen should show the reason
-    assert "Unsupported" in joined or "Cannot represent" in joined or at.session_state.mode == "unsupported"
+    assert at.session_state.mode == "unsupported"
+    assert reason in joined
+    assert "This requirement cannot be represented" in joined
 
 
-def test_non_pdf_sentence_works():
+def test_non_pdf_sentence_works(monkeypatch):
     """Test a different sentence type (non-PDF) works correctly."""
-    at = _run_app()
+    at = _run_app(monkeypatch)
 
     req = _widget_by_label(at.text_area, "Requirement (plain English)")
     req.input("Only managers can delete files")
@@ -243,9 +263,9 @@ def test_non_pdf_sentence_works():
     assert "delete" in joined.lower() or "manager" in joined.lower() or "Block" in joined or "Allow" in joined
 
 
-def test_radio_starts_unselected():
+def test_radio_starts_unselected(monkeypatch):
     """Test that radio buttons start unselected (index=None)."""
-    at = _run_app()
+    at = _run_app(monkeypatch)
 
     req = _widget_by_label(at.text_area, "Requirement (plain English)")
     req.input("Only managers can delete files")

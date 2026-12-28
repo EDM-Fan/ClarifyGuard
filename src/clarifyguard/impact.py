@@ -17,10 +17,12 @@ def set_field(policy: Policy, path: str, value: bool) -> Policy:
     rule = new.rules[int(m[1])]
     if m[2]:
         rule.enabled = value
-    elif m[3] in rule.require:
-        rule.require[m[3]] = value
     else:
-        raise ValueError(f"path not in policy: {path}")
+        attr = m[3]
+        if value:
+            rule.require[attr] = True
+        else:
+            rule.require.pop(attr, None)
     return new
 
 
@@ -69,6 +71,9 @@ class Impact:
 
 def score(s: Scenario, current: Policy, amb: Ambiguity,
           probes: list[Request], anchors: list[Request]) -> Impact:
+    m = PATH.match(amb.policy_path)
+    if m and m[3] and m[3] not in s.vocabulary.attributes:
+        return Impact(amb, None, reason=f"unknown condition: {m[3]}")
     try:
         p1, p2 = (set_field(current, amb.policy_path, v) for v in amb.possible_values)
     except (ValueError, IndexError) as e:

@@ -43,7 +43,7 @@ def test_draft_screen_with_mocked_draft():
             roles=['*'],
             actions=['share'],
             resource='*',
-            require={'approved': False},
+            require={'not_approved': True},
             enabled=True
         ),
     ])
@@ -61,8 +61,8 @@ def test_draft_screen_with_mocked_draft():
         ),
         Ambiguity(
             ambiguity_id='A02',
-            field='approval_required',
-            policy_path='$.rules[1].require.approved',
+            field='not_approved',
+            policy_path='$.rules[1].require.not_approved',
             possible_values=[True, False],
             question='Is approval required before sharing?',
             answer_true='Yes, approval is required - sharing without approval is blocked',
@@ -545,3 +545,71 @@ def test_request_sentence_dynamic_conditions():
                    attrs={'outside_company': False, 'approval': True})
     s3 = _request_sentence(req3)
     assert 'admin' in s3
+
+
+def test_rule_rejects_false_require_values():
+    from clarifyguard.schemas import Rule
+
+    with pytest.raises(ValueError):
+        Rule(
+            id='r', effect='deny', roles=['employee'], actions=['share'],
+            resource='file', require={'approved': False}, enabled=True,
+        )
+
+
+def test_draft_rejects_false_condition_value():
+    from clarifyguard.extract import draft
+
+    field = type('Field', (), {
+        'who': ['employee'],
+        'action': 'share',
+        'file': 'file',
+        'block_or_allow': 'deny',
+        'conditions': {'approved': False},
+    })()
+    mock = type('Mock', (), {
+        'fields': [field],
+        'ambiguities': [],
+        'unsupported_reason': None,
+    })()
+    with patch('clarifyguard.extract.chat_json', return_value=mock):
+        with pytest.raises(ValueError):
+            draft('R999', 'file_sharing', 'Only approved employees may share files')
+
+
+def test_draft_provides_requests_outside_rules_without_fixed_lists():
+    from clarifyguard.extract import draft
+    from clarifyguard.impact import generate_probes
+    from app import _select_display_probes
+
+    field = type('Field', (), {
+        'who': ['manager'],
+        'action': 'delete',
+        'file': 'document',
+        'block_or_allow': 'allow',
+        'conditions': {},
+    })()
+    mock = type('Mock', (), {
+        'fields': [field],
+        'ambiguities': [],
+        'unsupported_reason': None,
+        'other_roles': [],
+        'other_actions': [],
+        'other_resources': [],
+    })()
+    with patch('clarifyguard.extract.chat_json', return_value=mock):
+        s = draft('R999', 'file_sharing', 'Only managers can delete documents')
+
+    probes = list(generate_probes(s.vocabulary))
+    shown = _select_display_probes(s.base_policy, probes, limit=10)
+
+    def matches_rule(req):
+        return any(
+            req.role in r.roles and req.action in r.actions and req.resource == r.resource
+            and all(req.attrs.get(a, False) for a, needed in r.require.items() if needed)
+            for r in s.base_policy.rules if r.enabled
+        )
+
+    assert any(not matches_rule(p) for p in shown), "Expected some requests outside every rule"
+    assert not {'guest', 'visitor', 'intern'} & set(s.vocabulary.roles)
+    assert not {'txt', 'csv'} & set(s.vocabulary.resources)

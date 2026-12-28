@@ -33,9 +33,7 @@
     ],
     "resource": "patient_record",
     "require": {
-     "licensed": true,
-     "assigned": false,
-     "on_duty": false
+     "licensed": true
     },
     "enabled": true
    },

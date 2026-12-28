@@ -1,5 +1,5 @@
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class Strict(BaseModel):
@@ -12,8 +12,20 @@ class Rule(Strict):
     roles: list[str] = Field(min_length=1)
     actions: list[str] = Field(min_length=1)
     resource: str
-    require: dict[str, bool] = {}  # attribute -> must the request have it?
+    require: dict[str, bool] = {}  # condition -> must be True; omit unrequired conditions
     enabled: bool = True
+
+    @field_validator("require")
+    @classmethod
+    def require_values_must_be_true(cls, value: dict[str, bool]) -> dict[str, bool]:
+        invalid = [name for name, needed in value.items() if needed is not True]
+        if invalid:
+            raise ValueError(
+                "require values must be True; name conditions positively "
+                "(e.g. not_approved) and omit conditions that are not required: "
+                + ", ".join(invalid)
+            )
+        return value
 
 
 class Policy(Strict):

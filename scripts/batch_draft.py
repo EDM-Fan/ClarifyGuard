@@ -30,20 +30,14 @@ def _rule_sentence(rule) -> str:
     resource = rule.resource
 
     # Build condition text from require dict
-    if rule.require:
-        conds = []
-        for attr, val in rule.require.items():
-            if attr == "outside_company":
-                if val:
-                    conds.append("outside the company")
-            else:
-                conds.append(attr)
-        if conds:
-            cond_text = " when " + " and ".join(conds)
+    conds = []
+    for attr, needed in rule.require.items():
+        label = attr.replace("_", " ").strip()
+        if needed:
+            conds.append(label)
         else:
-            cond_text = ""
-    else:
-        cond_text = ""
+            conds.append("not " + label)
+    cond_text = " when " + " and ".join(conds) if conds else ""
 
     return f"{effect} {actions_str} on {resource} by {roles_str}{cond_text}"
 
@@ -103,7 +97,7 @@ def main():
             failed_count += 1
             print(f"[FAIL] {source_id}: {text[:50]}... - {e}")
 
-    with open(OUTPUT_PATH, "w", newline="") as f:
+    with open(OUTPUT_PATH, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=["source_id", "text", "status", "draft_rules", "failure_reason"])
         writer.writeheader()
         writer.writerows(results)
