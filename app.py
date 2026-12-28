@@ -96,7 +96,7 @@ def _policy_from_rule_edits(s, rule_edits) -> Policy:
             actions=edits.get("actions", rule.actions),
             resource=edits.get("resource", rule.resource),
             require={name: True for name in conditions},
-            enabled=True,
+            enabled=rule.enabled,
         ))
     return Policy(rules=rules)
 
@@ -485,6 +485,8 @@ if st.session_state.mode == "drafting" and st.session_state.scenario:
         # Build sentence representation of the rule
         sentence = _rule_sentence(rule)
         st.markdown(f"**Rule {idx}:** {sentence}")
+        if not rule.enabled:
+            st.caption("This rule is off until a clarifying question is answered.")
 
         # Dropdown editors for rule properties
         col1, col2, col3 = st.columns(3)

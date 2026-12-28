@@ -1,5 +1,6 @@
 """Stages 1-2: draft a scenario for HUMAN REVIEW.
 Usage: python -m clarifyguard.extract R002 healthcare "requirement text" """
+import re
 import sys
 from typing import Literal, List
 from pathlib import Path
@@ -8,6 +9,74 @@ from pydantic import BaseModel, Field, field_validator
 
 from .llm_client import chat_json
 from .schemas import Scenario, Vocabulary, Policy, Rule, Ambiguity
+
+_ACTION_SPLIT = re.compile(r"\s*(?:,|;|&|\band\b|\bor\b)\s*", re.IGNORECASE)
+_DUTY_WORDS = {
+    "notify", "notifies", "notified", "notification", "notifications",
+    "log", "logs", "logged", "logging",
+    "audit", "audits", "audited", "alert", "alerts", "alerted",
+    "remind", "reminds", "reminded", "send", "sends", "sent", "sending",
+}
+_DUTY_TRIGGER = re.compile(
+    r"\b(?:if|when|after|before|once|upon|unless|while|must|shall|should|"
+    r"will|would|also|then|and|or|is|are|was|were|be|being|been|"
+    r"needs?\s+to|has\s+to|have\s+to)\b",
+    re.IGNORECASE,
+)
+
+
+def _split_actions(action: str) -> list[str]:
+    parts = [part.strip() for part in _ACTION_SPLIT.split(action or "") if part.strip()]
+    return parts or [(action or "").strip() or "act"]
+
+
+def _duty_token(text: str) -> str | None:
+    for match in re.finditer(r"[A-Za-z]+", text.lower()):
+        word = match.group(0)
+        if word not in _DUTY_WORDS:
+            continue
+        if word in ("log", "logs") and re.match(
+                r"\s*(?:in|on|out|into)\b", text[match.end():], re.IGNORECASE):
+            continue
+        return word
+    return None
+
+
+def _duty_in_text(text: str) -> str | None:
+    """Find a duty word used in a conditional/coordinated/passive clause, not a plain noun."""
+    for match in re.finditer(r"[A-Za-z]+", text):
+        word = match.group(0).lower()
+        if word not in _DUTY_WORDS:
+            continue
+        if word in ("log", "logs") and re.match(
+                r"\s*(?:in|on|out|into)\b", text[match.end():], re.IGNORECASE):
+            continue
+        before = text[:match.start()]
+        boundary = max(before.rfind(","), before.rfind(";"), before.rfind("."))
+        clause_before = before[boundary + 1:]
+        if _DUTY_TRIGGER.search(clause_before):
+            return word
+    return None
+
+
+def _unsupported_scenario(rid: str, domain: str, text: str, reason: str) -> Scenario:
+    vocabulary = Vocabulary(
+        roles=["employee"],
+        actions=["share"],
+        resources=["file"],
+        attributes=[],
+    )
+    return Scenario(
+        requirement_id=rid,
+        domain=domain,
+        original_text=text,
+        vocabulary=vocabulary,
+        base_policy=Policy(rules=[]),
+        ambiguities=[],
+        unsupported_reason=reason,
+        reviewed=False,
+        answers={},
+    )
 
 
 class DraftField(BaseModel):
@@ -27,8 +96,8 @@ class DraftField(BaseModel):
         false_conditions = [name for name, holds in value.items() if holds is not True]
         if false_conditions:
             raise ValueError(
-                "conditions must map positive condition names to true "
-                "(e.g. use not_approved: true, not approval: false): "
+                "condition values must be true; rename negative conditions positively "
+                "and omit conditions that do not hold. Problem conditions: "
                 + ", ".join(false_conditions)
             )
         return value
@@ -124,7 +193,16 @@ def draft(rid: str, domain: str, text: str) -> Scenario:
         "  Only include conditions the sentence requires. A condition name must be a "
         "positive statement that is true when the condition holds, e.g. 'not_approved' "
         "means the request lacks approval, 'after_hours' means the request is after hours, "
-        "'confidential' means the resource is confidential. Every condition value must be true.\n"
+        "'confidential' means the resource is confidential. Every condition value must be true; "
+        "never output a condition whose value is false, omit it instead.\n"
+        "  Use a separate field for each action; never combine actions in one field "
+        "(for example, 'collect and use' must become two fields).\n"
+        "  Duties that happen alongside or after an action (such as notify, log, send email, "
+        "audit, or alert) are not conditions. If the sentence requires such a duty, set "
+        "unsupported_reason explaining that the duty cannot be modeled as a condition, and "
+        "leave fields and ambiguities empty.\n"
+        "  For a rule that only prohibits something, do not add an allow rule; code will ask "
+        "whether everyone else is still allowed.\n"
         "ambiguities: array of unclear-point objects.\n"
         "  Each has: field (condition name), policy_path ('$.rules[i].enabled' or "
         "'$.rules[i].require.<condition>'), question (plain English), answer_true, answer_false.\n"
@@ -144,24 +222,7 @@ def draft(rid: str, domain: str, text: str) -> Scenario:
 
     # Check if sentence is unsupported
     if s.unsupported_reason:
-        # Return a minimal scenario with no rules, just the unsupported flag
-        vocabulary = Vocabulary(
-            roles=["employee"],
-            actions=["share"],
-            resources=["file"],
-            attributes=[],
-        )
-        return Scenario(
-            requirement_id=rid,
-            domain=domain,
-            original_text=text,
-            vocabulary=vocabulary,
-            base_policy=Policy(rules=[]),
-            ambiguities=[],
-            unsupported_reason=s.unsupported_reason,
-            reviewed=False,
-            answers={},
-        )
+        return _unsupported_scenario(rid, domain, text, s.unsupported_reason)
 
     fields = s.fields
     for field in fields:
@@ -172,9 +233,31 @@ def draft(rid: str, domain: str, text: str) -> Scenario:
                 "conditions must map positive condition names to true: " + ", ".join(bad)
             )
 
+    # Duties such as notify/log are side effects, not conditions.
+    duty = None
+    for field in fields:
+        for condition_name in (field.conditions or {}):
+            duty = _duty_token(condition_name)
+            if duty:
+                break
+        if duty:
+            break
+    actions = [a for f in fields for a in _split_actions(f.action)]
+    duty_actions = [a for a in actions if _duty_token(a)]
+    if duty_actions and len(duty_actions) < len(actions):
+        duty = _duty_token(duty_actions[0])
+    if not duty and not (actions and len(duty_actions) == len(actions)):
+        duty = _duty_in_text(text)
+    if duty:
+        return _unsupported_scenario(
+            rid, domain, text,
+            f"Duty '{duty}' happens alongside or after the action and cannot be modeled "
+            "as a condition",
+        )
+
     # Build vocabulary from structured fields, plus model-suggested outside-rule values
     base_roles = sorted({r for f in fields for r in f.who})
-    base_actions = sorted({f.action for f in fields})
+    base_actions = sorted({a for f in fields for a in _split_actions(f.action)})
     base_resources = sorted({f.file for f in fields})
     all_conditions = sorted({c for f in fields for c in (f.conditions or {}).keys()})
 
@@ -191,24 +274,55 @@ def draft(rid: str, domain: str, text: str) -> Scenario:
 
     # Build Policy rules deterministically from structured fields
     rules = []
-    for i, f in enumerate(fields):
+    for f in fields:
         require = {name: True for name in (f.conditions or {})}
-        rules.append(Rule(
-            id=f"rule_{i}",
-            effect=f.block_or_allow,
-            roles=f.who,
-            actions=[f.action],
-            resource=f.file,
-            require=require,
-            enabled=True,
-        ))
-    # Ensure we have matching allow rules for conditional deny rules on the same resource/action
+        for action in _split_actions(f.action):
+            rules.append(Rule(
+                id=f"rule_{len(rules)}",
+                effect=f.block_or_allow,
+                roles=f.who,
+                actions=[action],
+                resource=f.file,
+                require=require,
+                enabled=True,
+            ))
+
+    # A policy with only deny rules would deny everyone under default-deny semantics.
+    # Add a disabled allow candidate and ask whether everyone else should be allowed.
+    deny_questions = []
+    seen_deny_groups = set()
     for r in list(rules):
-        if r.effect == "deny" and r.require:
-            if not any(a.effect == "allow" and a.resource == r.resource and a.actions == r.actions
-                       for a in rules):
-                rules.append(Rule(id=f"rule_{len(rules)}", effect="allow", roles=r.roles,
-                                  actions=r.actions, resource=r.resource, require={}, enabled=True))
+        if r.effect != "deny":
+            continue
+        group = (tuple(r.actions), r.resource)
+        if group in seen_deny_groups:
+            continue
+        seen_deny_groups.add(group)
+        has_allow = any(
+            a.effect == "allow" and a.enabled
+            and a.actions == r.actions and a.resource == r.resource
+            for a in rules
+        )
+        if has_allow:
+            continue
+        action = r.actions[0]
+        candidate_idx = len(rules)
+        rules.append(Rule(
+            id=f"rule_{candidate_idx}",
+            effect="allow",
+            roles=list(vocabulary.roles),
+            actions=[action],
+            resource=r.resource,
+            require={},
+            enabled=False,
+        ))
+        deny_questions.append(DraftAmbiguity(
+            field=f"allow_others_{action}_{r.resource}",
+            policy_path=f"$.rules[{candidate_idx}].enabled",
+            question=f"Should everyone else still be allowed to {action} {r.resource}?",
+            answer_true=f"Yes, allow other requests to {action} {r.resource} unless a block rule applies",
+            answer_false=f"No, deny all requests to {action} {r.resource}, even those not explicitly blocked",
+        ))
 
     base_policy = Policy(rules=rules)
 
@@ -220,7 +334,7 @@ def draft(rid: str, domain: str, text: str) -> Scenario:
     # Drop ambiguities whose path doesn't exist, doesn't change policy, or has no impact on any probe.
     validated_ambiguities = []
     amb_idx = 1
-    for da in s.ambiguities:
+    for da in deny_questions + list(s.ambiguities):
         try:
             m = PATH.match(da.policy_path)
             if m and m[3] and m[3] not in vocabulary.attributes:

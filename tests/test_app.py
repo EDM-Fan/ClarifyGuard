@@ -613,3 +613,236 @@ def test_draft_provides_requests_outside_rules_without_fixed_lists():
     assert any(not matches_rule(p) for p in shown), "Expected some requests outside every rule"
     assert not {'guest', 'visitor', 'intern'} & set(s.vocabulary.roles)
     assert not {'txt', 'csv'} & set(s.vocabulary.resources)
+
+
+def test_deny_only_draft_asks_whether_everyone_else_is_allowed():
+    from clarifyguard.extract import draft
+    from clarifyguard.impact import set_field
+
+    field = type('Field', (), {
+        'who': ['manager'],
+        'action': 'delete',
+        'file': 'document',
+        'block_or_allow': 'deny',
+        'conditions': {},
+    })()
+    mock = type('Mock', (), {
+        'fields': [field],
+        'ambiguities': [],
+        'unsupported_reason': None,
+        'other_roles': [],
+        'other_actions': [],
+        'other_resources': [],
+    })()
+    with patch('clarifyguard.extract.chat_json', return_value=mock):
+        s = draft('R999', 'file_sharing', 'Managers may not delete documents')
+
+    deny_rule = next(r for r in s.base_policy.rules if r.effect == 'deny')
+    candidate_idx, candidate = next(
+        (i, r) for i, r in enumerate(s.base_policy.rules)
+        if r.effect == 'allow' and r.enabled is False
+    )
+    path = f'$.rules[{candidate_idx}].enabled'
+    amb = next(a for a in s.ambiguities if a.policy_path == path)
+    assert 'everyone else' in amb.question.lower()
+    assert amb.answer_true and amb.answer_false and amb.answer_true != amb.answer_false
+
+    other_role = next(r for r in s.vocabulary.roles if r not in deny_rule.roles)
+    other_req = Request(
+        id='other', role=other_role, action=deny_rule.actions[0],
+        resource=deny_rule.resource, attrs={},
+    )
+    denied_req = Request(
+        id='denied', role=deny_rule.roles[0], action=deny_rule.actions[0],
+        resource=deny_rule.resource, attrs={},
+    )
+
+    # The disabled candidate leaves default-deny in place until the user answers.
+    assert candidate.enabled is False
+    assert evaluate(s.base_policy, other_req) == 'Deny'
+
+    allow_others = set_field(s.base_policy, path, True)
+    assert evaluate(allow_others, other_req) == 'Allow'
+    assert evaluate(allow_others, denied_req) == 'Deny'
+
+    keep_deny = set_field(s.base_policy, path, False)
+    assert evaluate(keep_deny, other_req) == 'Deny'
+
+
+def test_deny_question_not_added_when_allow_rule_exists():
+    from clarifyguard.extract import draft
+
+    deny_field = type('Field', (), {
+        'who': ['manager'], 'action': 'delete', 'file': 'document',
+        'block_or_allow': 'deny', 'conditions': {},
+    })()
+    allow_field = type('Field', (), {
+        'who': ['employee'], 'action': 'delete', 'file': 'document',
+        'block_or_allow': 'allow', 'conditions': {},
+    })()
+    mock = type('Mock', (), {
+        'fields': [deny_field, allow_field],
+        'ambiguities': [],
+        'unsupported_reason': None,
+    })()
+    with patch('clarifyguard.extract.chat_json', return_value=mock):
+        s = draft('R999', 'file_sharing', 'Employees may delete documents; managers may not')
+
+    assert not any('everyone else' in a.question.lower() for a in s.ambiguities)
+
+
+def test_combined_actions_are_split_into_separate_rules():
+    from clarifyguard.extract import draft
+
+    fields = [
+        type('Field', (), {
+            'who': ['analyst'], 'action': 'collect and use', 'file': 'customer_name',
+            'block_or_allow': 'allow', 'conditions': {},
+        })(),
+        type('Field', (), {
+            'who': ['analyst'], 'action': 'read or write', 'file': 'record',
+            'block_or_allow': 'allow', 'conditions': {},
+        })(),
+    ]
+    mock = type('Mock', (), {
+        'fields': fields,
+        'ambiguities': [],
+        'unsupported_reason': None,
+    })()
+    with patch('clarifyguard.extract.chat_json', return_value=mock):
+        s = draft('R999', 'file_sharing', 'Analysts can collect and use names and read or write records')
+
+    assert {'collect', 'use', 'read', 'write'} <= set(s.vocabulary.actions)
+    assert 'collect and use' not in s.vocabulary.actions
+    assert 'read or write' not in s.vocabulary.actions
+    rule_actions = [r.actions for r in s.base_policy.rules]
+    assert ['collect'] in rule_actions and ['use'] in rule_actions
+    assert ['read'] in rule_actions and ['write'] in rule_actions
+    assert all(len(r.actions) == 1 for r in s.base_policy.rules)
+
+
+@pytest.mark.parametrize('text,fields,expected_word', [
+    (
+        'Customer Service Reps can modify credit card numbers if the customer is notified by email.',
+        [{'who': ['customer_service_rep'], 'action': 'modify', 'file': 'credit_card_number',
+          'block_or_allow': 'allow', 'conditions': {'customer_notified': True}}],
+        'notified',
+    ),
+    (
+        'Employees can share files and log the action.',
+        [{'who': ['employee'], 'action': 'share', 'file': 'file',
+          'block_or_allow': 'allow', 'conditions': {}}],
+        'log',
+    ),
+])
+def test_duty_alongside_or_after_action_is_unsupported(text, fields, expected_word):
+    from clarifyguard.extract import draft
+
+    mock_fields = [type('Field', (), f)() for f in fields]
+    mock = type('Mock', (), {
+        'fields': mock_fields,
+        'ambiguities': [],
+        'unsupported_reason': None,
+    })()
+    with patch('clarifyguard.extract.chat_json', return_value=mock):
+        s = draft('R999', 'file_sharing', text)
+
+    assert s.unsupported_reason is not None
+    assert expected_word in s.unsupported_reason.lower()
+    assert s.original_text == text
+    assert s.base_policy.rules == []
+
+
+@pytest.mark.parametrize('text,action,resource', [
+    ('Employees can read logs.', 'read', 'logs'),
+    ('Employees can log issues.', 'log', 'issues'),
+])
+def test_log_words_that_are_not_side_duties_remain_supported(text, action, resource):
+    from clarifyguard.extract import draft
+
+    field = type('Field', (), {
+        'who': ['employee'], 'action': action, 'file': resource,
+        'block_or_allow': 'allow', 'conditions': {},
+    })()
+    mock = type('Mock', (), {
+        'fields': [field],
+        'ambiguities': [],
+        'unsupported_reason': None,
+    })()
+    with patch('clarifyguard.extract.chat_json', return_value=mock):
+        s = draft('R999', 'file_sharing', text)
+
+    assert s.unsupported_reason is None
+    assert any(r.actions == [action] for r in s.base_policy.rules)
+
+
+def test_batch_csv_includes_original_sentence_and_questions_with_both_answers():
+    import importlib.util
+    from pathlib import Path
+
+    script_path = Path(__file__).resolve().parent.parent / 'scripts' / 'batch_draft.py'
+    spec = importlib.util.spec_from_file_location('batch_draft', script_path)
+    batch = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(batch)
+
+    assert 'text' in batch.OUTPUT_COLUMNS
+    assert 'clarifying_questions' in batch.OUTPUT_COLUMNS
+
+    vocab = Vocabulary(roles=['employee', 'other employee'], actions=['share'], resources=['file'], attributes=[])
+    policy = Policy(rules=[Rule(
+        id='r0', effect='allow', roles=['employee'], actions=['share'],
+        resource='file', require={}, enabled=True,
+    )])
+    scenario = Scenario(
+        requirement_id='R999',
+        domain='file_sharing',
+        original_text='Employees may share files.',
+        vocabulary=vocab,
+        base_policy=policy,
+        ambiguities=[Ambiguity(
+            ambiguity_id='A1',
+            field='others_allowed',
+            policy_path='$.rules[1].enabled',
+            possible_values=[True, False],
+            question='Should others share files?',
+            answer_true='Yes, others may share files.',
+            answer_false='No, others may not share files.',
+        )],
+        reviewed=False,
+    )
+    parsed = json.loads(batch._clarifying_questions(scenario))
+    assert parsed == [{
+        'question': 'Should others share files?',
+        'answer_true': 'Yes, others may share files.',
+        'answer_false': 'No, others may not share files.',
+    }]
+
+    scenario.ambiguities = []
+    assert json.loads(batch._clarifying_questions(scenario)) == []
+
+
+def test_draft_rule_edits_preserve_disabled_allow_candidate():
+    from app import _policy_from_rule_edits
+
+    vocab = Vocabulary(roles=['manager', 'other manager'], actions=['delete'], resources=['document'], attributes=[])
+    scenario = Scenario(
+        requirement_id='R999',
+        domain='file_sharing',
+        original_text='Managers may not delete documents',
+        vocabulary=vocab,
+        base_policy=Policy(rules=[
+            Rule(
+                id='rule_0', effect='deny', roles=['manager'], actions=['delete'],
+                resource='document', require={}, enabled=True,
+            ),
+            Rule(
+                id='rule_1', effect='allow', roles=['manager', 'other manager'],
+                actions=['delete'], resource='document', require={}, enabled=False,
+            ),
+        ]),
+        ambiguities=[],
+        reviewed=False,
+    )
+
+    policy = _policy_from_rule_edits(scenario, {})
+    assert [r.enabled for r in policy.rules] == [True, False]
