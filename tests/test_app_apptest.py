@@ -62,6 +62,16 @@ def _mock_unsupported():
     return MagicMock(fields=[], ambiguities=[], unsupported_reason="Cannot represent: requires time-based conditions")
 
 
+def _mock_fields_non_pdf():
+    f1 = MagicMock()
+    f1.who = ["manager"]
+    f1.action = "delete"
+    f1.file = "file"
+    f1.block_or_allow = "allow"
+    f1.conditions = {}
+    return MagicMock(fields=[f1], ambiguities=[], unsupported_reason=None)
+
+
 def _run_app(monkeypatch, mock_return=None):
     """Keep the model mock active for the entire test, including button reruns."""
     result = mock_return or _mock_fields()
@@ -252,7 +262,7 @@ def test_unsupported_requirement_shows_message(monkeypatch):
 
 def test_non_pdf_sentence_works(monkeypatch):
     """Test a different sentence type (non-PDF) works correctly."""
-    at = _run_app(monkeypatch)
+    at = _run_app(monkeypatch, _mock_fields_non_pdf())
 
     req = _widget_by_label(at.text_area, "Requirement (plain English)")
     req.input("Only managers can delete files")
@@ -265,7 +275,7 @@ def test_non_pdf_sentence_works(monkeypatch):
 
 def test_radio_starts_unselected(monkeypatch):
     """Test that radio buttons start unselected (index=None)."""
-    at = _run_app(monkeypatch)
+    at = _run_app(monkeypatch, _mock_fields_non_pdf())
 
     req = _widget_by_label(at.text_area, "Requirement (plain English)")
     req.input("Only managers can delete files")

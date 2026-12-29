@@ -19,6 +19,7 @@ from pathlib import Path
 
 from clarifyguard.extract import draft
 from clarifyguard.schemas import Scenario
+from clarifyguard.wording import humanize, phrase_action_object
 
 
 INPUT_PATH = Path("dataset_selection.json")
@@ -30,19 +31,19 @@ def _rule_sentence(rule) -> str:
     effect = "Block" if rule.effect == "deny" else "Allow"
     roles_str = ", ".join(rule.roles) if "*" not in rule.roles else "everyone"
     actions_str = ", ".join(rule.actions)
-    resource = rule.resource
+    action_phrase = phrase_action_object(actions_str, rule.resource, " on ")
 
     # Build condition text from require dict
     conds = []
     for attr, needed in rule.require.items():
-        label = attr.replace("_", " ").strip()
+        label = humanize(attr)
         if needed:
             conds.append(label)
         else:
             conds.append("not " + label)
     cond_text = " when " + " and ".join(conds) if conds else ""
 
-    return f"{effect} {actions_str} on {resource} by {roles_str}{cond_text}"
+    return f"{effect} {action_phrase} by {roles_str}{cond_text}"
 
 
 def _clarifying_questions(scenario: Scenario) -> str:

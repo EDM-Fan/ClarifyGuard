@@ -820,6 +820,13 @@ def test_batch_csv_includes_original_sentence_and_questions_with_both_answers():
     scenario.ambiguities = []
     assert json.loads(batch._clarifying_questions(scenario)) == []
 
+    deduped_rule = Rule(
+        id='r1', effect='deny', roles=['student'], actions=['assign grades'],
+        resource='grade', require={}, enabled=True,
+    )
+    assert ' on grade' not in batch._rule_sentence(deduped_rule)
+    assert 'assign grades' in batch._rule_sentence(deduped_rule)
+
 
 def test_draft_rule_edits_preserve_disabled_allow_candidate():
     from app import _policy_from_rule_edits
@@ -846,3 +853,153 @@ def test_draft_rule_edits_preserve_disabled_allow_candidate():
 
     policy = _policy_from_rule_edits(scenario, {})
     assert [r.enabled for r in policy.rules] == [True, False]
+
+
+def _mock_condition_draft(fields, ambiguities, sentence):
+    from clarifyguard.extract import draft
+
+    mock_fields = [type('Field', (), f)() for f in fields]
+    mock_ambiguities = [type('Ambiguity', (), a)() for a in ambiguities]
+    mock = type('Mock', (), {
+        'fields': mock_fields,
+        'ambiguities': mock_ambiguities,
+        'unsupported_reason': None,
+    })()
+    with patch('clarifyguard.extract.chat_json', return_value=mock):
+        return draft('R999', 'file_sharing', sentence)
+
+
+def _assert_answer_text_matches_decisions(scenario, amb):
+    from clarifyguard.impact import set_field
+
+    probes = list(generate_probes(scenario.vocabulary))
+    p_true = set_field(scenario.base_policy, amb.policy_path, True)
+    p_false = set_field(scenario.base_policy, amb.policy_path, False)
+    allowed_true = sum(evaluate(p_true, p) == 'Allow' for p in probes)
+    allowed_false = sum(evaluate(p_false, p) == 'Allow' for p in probes)
+
+    for answer, count, other in (
+        (amb.answer_true, allowed_true, allowed_false),
+        (amb.answer_false, allowed_false, allowed_true),
+    ):
+        assert f'{count} of {len(probes)} allowed' in answer
+        if count < other:
+            assert 'allows fewer' in answer
+        elif count > other:
+            assert 'allows more' in answer
+    assert 'deny everyone' not in amb.answer_true.lower()
+    assert 'deny everyone' not in amb.answer_false.lower()
+
+
+def test_condition_question_and_answers_match_set_field_allow_rule():
+    sentence = 'Employees can share files if approved.'
+    s = _mock_condition_draft(
+        fields=[{
+            'who': ['employee'], 'action': 'share', 'file': 'file',
+            'block_or_allow': 'allow', 'conditions': {'approved': True},
+        }],
+        ambiguities=[{
+            'field': 'approved',
+            'policy_path': '$.rules[0].require.approved',
+            'question': 'LLM question',
+            'answer_true': 'Yes, deny everyone',
+            'answer_false': 'No, deny everyone',
+        }],
+        sentence=sentence,
+    )
+    amb = next(a for a in s.ambiguities if a.policy_path == '$.rules[0].require.approved')
+    assert amb.question != 'LLM question'
+    assert 'approved' in amb.question
+    assert 'fewer' in amb.answer_true
+    assert 'more' in amb.answer_false
+    _assert_answer_text_matches_decisions(s, amb)
+
+
+def test_condition_question_and_answers_match_set_field_deny_rule():
+    sentence = 'Employees may share files, but confidential files cannot be shared.'
+    s = _mock_condition_draft(
+        fields=[
+            {
+                'who': ['employee'], 'action': 'share', 'file': 'file',
+                'block_or_allow': 'allow', 'conditions': {},
+            },
+            {
+                'who': ['employee'], 'action': 'share', 'file': 'file',
+                'block_or_allow': 'deny', 'conditions': {'confidential': True},
+            },
+        ],
+        ambiguities=[{
+            'field': 'confidential',
+            'policy_path': '$.rules[1].require.confidential',
+            'question': 'LLM question',
+            'answer_true': 'No, deny everyone',
+            'answer_false': 'No, deny everyone',
+        }],
+        sentence=sentence,
+    )
+    amb = next(a for a in s.ambiguities if a.policy_path == '$.rules[1].require.confidential')
+    assert 'more' in amb.answer_true
+    assert 'fewer' in amb.answer_false
+    _assert_answer_text_matches_decisions(s, amb)
+
+
+def test_condition_not_supported_by_sentence_is_not_used():
+    sentence = 'Health care workers can view recent medical records of residents (up to one year old).'
+    s = _mock_condition_draft(
+        fields=[{
+            'who': ['health care worker'], 'action': 'view', 'file': 'medical record',
+            'block_or_allow': 'allow',
+            'conditions': {'recent': True, 'resident': True, 'not_after_hours': True},
+        }],
+        ambiguities=[],
+        sentence=sentence,
+    )
+    assert s.unsupported_reason is not None
+    assert 'not_after_hours' in s.unsupported_reason
+    assert s.base_policy.rules == []
+
+
+def test_conditions_grounded_in_sentence_are_kept():
+    sentence = 'Health care workers can view recent medical records of residents (up to one year old).'
+    s = _mock_condition_draft(
+        fields=[{
+            'who': ['health care worker'], 'action': 'view', 'file': 'medical record',
+            'block_or_allow': 'allow',
+            'conditions': {'recent': True, 'resident': True},
+        }],
+        ambiguities=[],
+        sentence=sentence,
+    )
+    assert s.unsupported_reason is None
+    assert set(s.base_policy.rules[0].require) == {'recent', 'resident'}
+
+
+def test_action_containing_object_is_not_repeated():
+    from app import _request_sentence, _rule_sentence
+
+    rule = Rule(
+        id='r1', effect='deny', roles=['student'], actions=['assign grades'],
+        resource='grade', require={}, enabled=True,
+    )
+    rule_text = _rule_sentence(rule)
+    assert 'assign grades' in rule_text
+    assert ' on grade' not in rule_text
+
+    req = Request(id='q1', role='student', action='assign grades', resource='grade')
+    req_text = _request_sentence(req)
+    assert 'assign grades' in req_text
+    assert 'grades grade' not in req_text
+
+    s = _mock_condition_draft(
+        fields=[{
+            'who': ['student'], 'action': 'assign grades', 'file': 'grade',
+            'block_or_allow': 'deny', 'conditions': {},
+        }],
+        ambiguities=[],
+        sentence='Students may not assign grades.',
+    )
+    amb = next(a for a in s.ambiguities if 'everyone else' in a.question.lower())
+    assert 'assign grades?' in amb.question
+    assert 'grades grade' not in amb.question
+    assert 'grades grade' not in amb.answer_true
+    assert 'grades grade' not in amb.answer_false

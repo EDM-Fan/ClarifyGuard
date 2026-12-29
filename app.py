@@ -14,6 +14,7 @@ from clarifyguard.clarify import rank, set_field
 from clarifyguard.impact import check_policy, generate_probes
 from clarifyguard.evaluator import evaluate
 from clarifyguard.schemas import Policy, Request, Ambiguity, Rule
+from clarifyguard.wording import humanize, phrase_action_object
 
 ASSETS_DIR = Path(__file__).parent / "assets"
 LOGO_PATH = ASSETS_DIR / "logo.webp"
@@ -25,12 +26,12 @@ def _image_data_uri(path: Path, mime: str) -> str:
 
 
 def _condition_label(name: str) -> str:
-    return name.replace("_", " ").strip()
+    return humanize(name)
 
 
 def _request_sentence(req: Request) -> str:
     """Format a request as a plain English sentence with its conditions."""
-    parts = [f"{req.role} wants to {req.action} {req.resource}"]
+    parts = [f"{req.role} wants to {phrase_action_object(req.action, req.resource)}"]
     conds = [_condition_label(attr) for attr, val in req.attrs.items() if val]
     if conds:
         parts.append(" when " + " and ".join(conds))
@@ -42,7 +43,7 @@ def _rule_sentence(rule) -> str:
     effect = "Block" if rule.effect == "deny" else "Allow"
     roles_str = ", ".join(rule.roles) if "*" not in rule.roles else "everyone"
     actions_str = ", ".join(rule.actions)
-    resource = rule.resource
+    action_phrase = phrase_action_object(actions_str, rule.resource, " on ")
 
     conds = []
     for attr, needed in rule.require.items():
@@ -52,7 +53,7 @@ def _rule_sentence(rule) -> str:
             conds.append("not " + _condition_label(attr))
     cond_text = " when " + " and ".join(conds) if conds else ""
 
-    return f"{effect} {actions_str} on {resource} by {roles_str}{cond_text}"
+    return f"{effect} {action_phrase} by {roles_str}{cond_text}"
 
 
 def _matches_any_rule(rule, req: Request) -> bool:

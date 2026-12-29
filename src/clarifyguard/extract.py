@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from .llm_client import chat_json
 from .schemas import Scenario, Vocabulary, Policy, Rule, Ambiguity
+from .wording import condition_is_grounded, humanize, phrase_action_object
 
 _ACTION_SPLIT = re.compile(r"\s*(?:,|;|&|\band\b|\bor\b)\s*", re.IGNORECASE)
 _DUTY_WORDS = {
@@ -170,6 +171,31 @@ def _extras(raw_values, base_values: list[str]) -> list[str]:
     return extras
 
 
+def _condition_ambiguity_text(attr: str, p_true: Policy, p_false: Policy,
+                              probes, evaluate_fn) -> tuple[str, str, str]:
+    """Describe a condition answer from the actual decisions set_field produces."""
+    label = humanize(attr)
+    total = len(probes)
+    allowed_true = sum(evaluate_fn(p_true, q) == "Allow" for q in probes)
+    allowed_false = sum(evaluate_fn(p_false, q) == "Allow" for q in probes)
+    if allowed_true < allowed_false:
+        true_dir, false_dir = "fewer", "more"
+    elif allowed_true > allowed_false:
+        true_dir, false_dir = "more", "fewer"
+    else:
+        true_dir = false_dir = "a different set of"
+    question = f"Should this rule require {label}?"
+    answer_true = (
+        f"Yes, require {label}: it allows {true_dir} test requests "
+        f"({allowed_true} of {total} allowed)."
+    )
+    answer_false = (
+        f"No, do not require {label}: it allows {false_dir} test requests "
+        f"({allowed_false} of {total} allowed)."
+    )
+    return question, answer_true, answer_false
+
+
 def draft(rid: str, domain: str, text: str) -> Scenario:
     """Generate a draft scenario from a natural language requirement.
 
@@ -190,11 +216,12 @@ def draft(rid: str, domain: str, text: str) -> Scenario:
         "fields: array of draft field objects, one per rule.\n"
         "  Each field has: who (list of roles), action, file, block_or_allow "
         "('allow'|'deny'), conditions (dict mapping condition_name to true).\n"
-        "  Only include conditions the sentence requires. A condition name must be a "
-        "positive statement that is true when the condition holds, e.g. 'not_approved' "
-        "means the request lacks approval, 'after_hours' means the request is after hours, "
-        "'confidential' means the resource is confidential. Every condition value must be true; "
-        "never output a condition whose value is false, omit it instead.\n"
+        "  Only include conditions the sentence explicitly requires. Every condition name "
+        "must be a positive snake_case phrase built from words in the sentence and must be "
+        "true only when that sentence condition holds. Never invent conditions from general "
+        "knowledge and never copy words from these instructions or examples unless the "
+        "sentence itself states them. Every condition value must be true; never output a "
+        "condition whose value is false, omit it instead.\n"
         "  Use a separate field for each action; never combine actions in one field "
         "(for example, 'collect and use' must become two fields).\n"
         "  Duties that happen alongside or after an action (such as notify, log, send email, "
@@ -210,12 +237,8 @@ def draft(rid: str, domain: str, text: str) -> Scenario:
         "other_roles, other_actions, other_resources: short lists of plausible values for "
         "this domain that are NOT used in any field, so requests outside the rules can be tested.\n"
         "unsupported_reason: if the requirement cannot be modeled, describe why (null if representable).\n"
-        "Examples (NOT from the test sentences):\n"
-        "Example 1: 'Do not allow sharing resumes during maintenance windows.'\n"
-        "  conditions: {'in_maintenance_window': true}.\n"
-        "Example 2: 'Do not allow sharing confidential documents without approval.'\n"
-        "  conditions: {'not_approved': true}.\n"
-        "Example 3: 'Only managers can delete files.'\n"
+        "Example (format only; never copy its words unless the sentence itself uses them):\n"
+        "  Sentence: 'Only managers can delete files.'\n"
         "  field: who=['manager'], action='delete', file='file', block_or_allow='allow', conditions={}.\n"
         "Return only the JSON object.",
         DraftScenario)
@@ -253,6 +276,20 @@ def draft(rid: str, domain: str, text: str) -> Scenario:
             rid, domain, text,
             f"Duty '{duty}' happens alongside or after the action and cannot be modeled "
             "as a condition",
+        )
+
+    # Every condition must be supported by the sentence; never use a hallucinated
+    # or leaked condition silently.
+    ungrounded = _dedupe([
+        condition
+        for field in fields
+        for condition in (field.conditions or {})
+        if not condition_is_grounded(condition, text)
+    ])
+    if ungrounded:
+        return _unsupported_scenario(
+            rid, domain, text,
+            "Condition(s) not supported by the sentence: " + ", ".join(ungrounded),
         )
 
     # Build vocabulary from structured fields, plus model-suggested outside-rule values
@@ -306,6 +343,7 @@ def draft(rid: str, domain: str, text: str) -> Scenario:
         if has_allow:
             continue
         action = r.actions[0]
+        action_phrase = phrase_action_object(action, r.resource)
         candidate_idx = len(rules)
         rules.append(Rule(
             id=f"rule_{candidate_idx}",
@@ -319,9 +357,9 @@ def draft(rid: str, domain: str, text: str) -> Scenario:
         deny_questions.append(DraftAmbiguity(
             field=f"allow_others_{action}_{r.resource}",
             policy_path=f"$.rules[{candidate_idx}].enabled",
-            question=f"Should everyone else still be allowed to {action} {r.resource}?",
-            answer_true=f"Yes, allow other requests to {action} {r.resource} unless a block rule applies",
-            answer_false=f"No, deny all requests to {action} {r.resource}, even those not explicitly blocked",
+            question=f"Should everyone else still be allowed to {action_phrase}?",
+            answer_true=f"Yes, allow other requests to {action_phrase} unless a block rule applies",
+            answer_false=f"No, deny all requests to {action_phrase}, even those not explicitly blocked",
         ))
 
     base_policy = Policy(rules=rules)
@@ -357,14 +395,20 @@ def draft(rid: str, domain: str, text: str) -> Scenario:
                 break
         if not affects_probe:
             continue  # no impact on any probe — drop this ambiguity
+        if m and m[3]:
+            question, answer_true, answer_false = _condition_ambiguity_text(
+                m[3], p1, p2, probes, evaluate)
+        else:
+            question, answer_true, answer_false = (
+                da.question, da.answer_true, da.answer_false)
         validated_ambiguities.append(Ambiguity(
             ambiguity_id=f"A{amb_idx}",
             field=da.field,
             policy_path=da.policy_path,
             possible_values=[True, False],
-            question=da.question,
-            answer_true=da.answer_true,
-            answer_false=da.answer_false,
+            question=question,
+            answer_true=answer_true,
+            answer_false=answer_false,
         ))
         amb_idx += 1
 
